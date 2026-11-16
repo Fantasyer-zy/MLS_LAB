@@ -105,7 +105,7 @@ def MLS_SIMI(p, q, v, alpha):
     return offset / mu_s + q_star
 
 
-def SIMI_RIG(p, q, v, alpha):
+def MLS_RIG(p, q, v, alpha):
     """返回查询点 v 的刚性 MLS 正向坐标，形状为 (2,)。"""
     matched_target, terms = _prepare_mls(p, q, v, alpha)
     if matched_target is not None:

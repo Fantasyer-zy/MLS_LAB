@@ -796,3 +796,137 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
     [IO.File]::AppendAllText($mlsLogPath, $mlsRecord, [Text.UTF8Encoding]::new($false))
 }
 ```
+
+## 2026-11-16 补记相似与刚性 MLS 提交
+
+### 用户
+
+已经commit完成，把AI_LOG更新一下
+
+### 助手（进度）
+
+我会从 Git 读取这次提交的时间、完整 ID 和说明，核对 `AI_LOG.md` 后补齐缺少的记录。
+
+### 助手
+
+已在 [AI_LOG.md](AI_LOG.md) 补记相似与刚性 MLS 的提交。提交信息来自 Git，日志沿用上一次的格式，通过了 UTF-8 校验。
+
+## Git提交
+
+- 提交时间 2026-11-16T18:12:00+08:00
+- 完整提交 ID 39e6bfd9d3ecf3f19f6a031da2b848bb2fda2908
+- 提交说明 Implement similarity and rigid MLS forward mappings
+
+## 2026-11-16 RGB 双线性取样及 MLS 联合验证
+
+### 用户
+
+三个变换的点映射的代码已经完成，接下来考虑颜色取样，按照我们之前讨论的方案，可以采用双线性插值的方式实现，将这部分函数封装成一个函数get_rgb，然后将这个函数与之前完成的MLS结合起来进行验证
+
+### 助手（进度）
+
+我会先核对现有的坐标约定，再实现 `get_rgb`。验证时会用三个 MLS 函数生成变形后的控制网格，从输出坐标反求原图位置，再检查插值得到的 RGB。
+
+`get_rgb` 会接收原图数组和 `(x, y)` 坐标，返回浮点 RGB。Notebook 会用一块手算颜色就能核对的小图测试三个 MLS，还会单独拉歪一个网格，验证牛顿反解和取色能接起来。
+
+### 助手
+
+已实现 [src/sampling.py](src/sampling.py) 中的 `get_rgb(image, x, y)`。它按 `image[y, x]` 读取周围四个像素，先沿横向插值，再沿纵向插值，返回保留小数的 RGB。越界坐标会夹到最近的图像边缘。
+
+在 [run.ipynb](run.ipynb) 中逐格运行了全部 7 个代码单元。联合测试依次用 MLS 映射四个网格角点、用牛顿法反解输出像素的原图位置，再调用 `get_rgb`。
+
+| 变换 | 输出像素 | 反解出的原图坐标 | 实测 RGB |
+|---|---|---|---|
+| 仿射 | `(1, 2)` | `(0.25, 0.75)` | `(65, 90, 95)` |
+| 相似 | `(2, 3)` | `(0.25, 0.75)` | `(65, 90, 95)` |
+| 刚性 | `(1, 1)` | `(0.25, 0.75)` | `(65, 90, 95)` |
+| 只拖动网格右下角 | `(1, 1)` | `(0.5, 0.25)` | `(60, 60, 60)` |
+
+实测颜色与手算一致。单独用 `image/test.png` 验证了小数坐标 `(31.25, 42.75)` 的取样，得到 `(223.25, 223.4375, 225.4375)`。本轮对话已记录，本轮改动尚未提交。
+
+## 2026-11-16 用 test.png 验证整图变形
+
+### 用户
+
+这个验证能不能用test.png来试一下效果
+
+### 助手（进度）
+
+我会用 `image/test.png` 做一次整图验证，用同一组控制点比较仿射、相似和刚性 MLS 的可见效果，并确认输出像素是用 `get_rgb` 取样的。
+
+`test.png` 里是木偶。我会固定画框和躯干的几个位置，把画面右侧的肘部和手腕向右上拖，这样能直接比较三种变换对手臂形状的影响。
+
+恒等变换已和输入预览逐像素对上。我也发现刚性函数现在叫 `MLS_RIG`，已让新增的预览单元使用这个名字，正在重跑三种变形。
+
+三种预览都已生成，画面右侧前臂的变化最明显。最初的拖动幅度让手腕附近的网格出现翻折，我调小了位移。现在三张结果都填满了输出画布。
+
+### 助手
+
+已用 `image/test.png` 跑了仿射、相似和刚性 MLS。三种变换使用同一组控制点，画面右侧的肘部和手腕向右上移动。变化主要集中在这侧前臂，三种效果在这组控制点下比较接近。
+
+[对比图 test_mls_comparison.png](https://chatgpt.com/library?file_id=libfile_6dc31c423d148191a070cdc1655f737f&account_id=personal)
+
+预览尺寸为 `410 × 512`，网格为 `24 × 30`。每个输出像素都通过牛顿反解回到原图坐标，再调用 `get_rgb` 取色。三种结果均无未填充像素，恒等变换与输入预览逐像素一致。可在 [run.ipynb](run.ipynb) 的「用 test.png 验证整图变形」单元复跑。
+
+## 2026-11-16 排查 Notebook 的导入错误与未定义名称
+
+### 用户
+
+我在执行run.ipynb的时候import错误以及name not defined，这是什么原因导致的，你看一下具体的日志和输出
+
+### 助手（进度）
+
+我会查看 `run.ipynb` 保存的报错输出，再对照 `src` 里的函数名和 Notebook 的执行顺序，找出最先失败的那一格。
+
+VS Code 的 Jupyter 日志里有两类报错。导入失败时，内核已定位到正确的 `src/mls.py`。后面的 `NameError` 缺的是 `inverse_cell_coordinates`。我会用日志里同一个 Python 环境开一个新进程，核对当前文件能否从头跑通。
+
+### 助手
+
+在 VS Code 的 Jupyter 日志里确认了这几次失败。
+
+| 时间（本机） | 日志显示 |
+|---|---|
+| 18:50:01 | `ImportError: cannot import name 'SIMI_RIG'` |
+| 18:51:33、19:04:02 | `ImportError: cannot import name 'MLS_RIG'` |
+| 18:52:10 | `ImportError: cannot import name 'MLS_SIMI'` |
+| 18:53:23 | `NameError: name 'inverse_cell_coordinates' is not defined` |
+
+日志定位到项目里的 `D:\MLS_LAB\src\mls.py`。刚性函数目前叫 `MLS_RIG`。同一个内核从 15:54 启动，后续导入仍在使用内存里的旧版模块。在独立进程中加载仿射阶段的模块可复现 `MLS_SIMI` 导入失败，而读取当前文件后三个函数均可导入。
+
+联合验证单元先执行 `from src.mls import ...`，随后才定义 `inverse_cell_coordinates`。导入抛出异常时这一格提前停止，后面的整图预览调用该函数就会报 `NameError`。
+
+在 VS Code 里对 `run.ipynb` 执行「重启内核」，再点「全部运行」。使用原来的 `enve` 环境（Python 3.9.21）。我用同一解释器的新 IPython 进程按序跑通了全部 9 个代码单元。诊断仅更新了日志。
+
+## 2026-11-16 确认提交 RGB 取样与整图预览
+
+### 用户
+
+将这轮代码提交，并同理将日志写进AI_LOG.md，格式可以参照AI_LOG中前几次的格式
+
+### 助手（进度）
+
+我会先核对本轮改动和已有的提交记录，再尝试提交。成功后会从 Git 读取时间、完整 ID 和说明，按前几次的格式写进 `AI_LOG.md`。
+
+### 助手
+
+本轮暂存失败。当前会话的 `.git` 是只读的，`git add` 无法创建 `.git/index.lock`。HEAD 仍是 `39e6bfd`，本轮对话已写入 [AI_LOG.md](AI_LOG.md)。
+
+在本机 PowerShell 执行以下命令，可提交本轮的 RGB 取样、整图预览、刚性函数改名和相关日志。提交成功后，从 Git 读取时间、完整 ID 和说明，以 UTF-8 追加到日志。
+
+```powershell
+Set-Location -LiteralPath 'D:\MLS_LAB'
+$mlsFiles = @('src/mls.py', 'src/sampling.py', 'run.ipynb', 'requirements.txt', 'AI_LOG.md')
+git add -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git add failed' }
+git commit -m 'Add RGB sampling and full-image MLS preview' -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git commit failed' }
+
+$mlsCommit = @(git show -s --format='%cI%n%H%n%s' HEAD)
+if ($LASTEXITCODE -ne 0 -or $mlsCommit.Count -ne 3) { throw 'Could not read commit metadata' }
+$mlsLogPath = Join-Path (Get-Location) 'AI_LOG.md'
+$mlsLogText = [IO.File]::ReadAllText($mlsLogPath, [Text.UTF8Encoding]::new($false, $true))
+if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
+    $mlsRecord = "`n## Git提交`n`n- 提交时间 $($mlsCommit[0])`n- 完整提交 ID $($mlsCommit[1])`n- 提交说明 $($mlsCommit[2])`n"
+    [IO.File]::AppendAllText($mlsLogPath, $mlsRecord, [Text.UTF8Encoding]::new($false))
+}
+```
