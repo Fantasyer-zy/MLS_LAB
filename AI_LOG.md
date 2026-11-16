@@ -930,3 +930,157 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
     [IO.File]::AppendAllText($mlsLogPath, $mlsRecord, [Text.UTF8Encoding]::new($false))
 }
 ```
+
+## Git提交
+
+- 提交时间 2026-11-16T19:16:44+08:00
+- 完整提交 ID 41c2f398b0035b222337c55415ebe845248b2c8a
+- 提交说明 Add RGB sampling and full-image MLS preview
+
+## 2026-11-16 封装 MLS 整图变形流程
+
+### 用户
+
+notebook上面那个流程已经跑通，接下来把notebook中的流程封装到src/，输入图片、两组控制点、变形类型、alpha和网格步长，复用已有的 MLS、牛顿反解和 RGB 采样，nb中暂时不改动
+
+### 助手（进度）
+
+我会把已经跑通的分网格、反解和取色流程封装成 `src/` 下的可调用函数，并用现有 Notebook 的结果做对照验证。
+
+我会把入口定为 `warp_image(...)`，网格步长按像素计，输出保持输入图的尺寸。没有被变形网格覆盖的区域填黑，翻折或退化的网格会报出所在行列。
+
+### 助手
+
+已在 [src/warp.py](src/warp.py) 封装 `warp_image(image, p, q, transform_type, alpha, grid_step)`。它复用三种 MLS 和 `get_rgb`，将 Notebook 中的牛顿反解迁入同一模块。`image` 可传 RGB NumPy 数组或 RGB Pillow 图像。`p`、`q` 为 `(N, 2)` 的 `(x, y)` 像素坐标，变形类型可取 `affine`、`similarity`、`rigid`。
+
+```python
+from src.warp import warp_image
+
+result = warp_image(image, p, q, transform_type="rigid", alpha=1, grid_step=16)
+```
+
+返回与输入同尺寸、同 dtype 的 NumPy 图像。网格末端对齐到图像边缘，画布内未覆盖像素填黑。以 `test.png` 的 205×256 预览、8 像素网格步长和同一组控制点验证，三种输出均与原 Notebook 渲染函数逐像素一致。另验证了恒等、平移、镜像、小数取样和翻折报错。`run.ipynb` 原样保留。
+
+## 2026-11-16 用 test.png 原图验证 warp_image
+
+### 用户
+
+用test.png执行一次测试，汇报测试结果是否符合预期并写进AI_LOG
+
+### 助手（进度）
+
+我会用 `image/test.png` 的原始分辨率调用 `src/warp.py`，检查输出尺寸、恒等变换和拖动控制点后的像素变化，再把实测结果写进 `AI_LOG.md`。
+
+这次按 `1122 × 1402` 原图、48 像素网格步长测试。四条边固定，肘部和手腕附近各拖动一个网格点，便于直接核对目标位置的 RGB 是否与对应原像素一致。
+
+### 助手
+
+测试符合预期。直接调用 [src/warp.py](src/warp.py) 的 `warp_image`，输入 `image/test.png` 原图（1122 × 1402，RGB uint8），`alpha=1`，`grid_step=48`（24 × 30 个网格单元）。固定边框网格顶点和其余控制点，将两处网格点从 `(768, 480)`、`(816, 672)` 分别移到 `(795, 463)`、`(856, 642)`。恒等测试令全部目标点等于源点。
+
+| 测试 | 与原图不同的像素数 | 核对结果 |
+|---|---:|---|
+| 恒等（仿射） | 0 | 与原图逐像素一致 |
+| 仿射 | 733,104 | 两个目标控制点的像素 RGB 均与对应原像素一致 |
+| 相似 | 758,617 | 两个目标控制点的像素 RGB 均与对应原像素一致 |
+| 刚性 | 772,781 | 两个目标控制点的像素 RGB 均与对应原像素一致 |
+
+四项输出的数组形状均为 `(1402, 1122, 3)`，dtype 均为 `uint8`，四边像素与原图一致。每项均对全部 1,573,044 个输出像素完成取样。三种拖动结果彼此可区分。这组控制点和参数下，恒等与非恒等变形结果均符合预期。
+
+## 2026-11-16 Notebook 双画布交互验证
+
+### 用户
+
+接下来我们考虑交互，初步设想是可以在Notebook用两个画布显示原图和结果，先用固定的一组控制点，做到右图拖红点、松手时候调用wrap，再加入左图加点、锁定、重置和三种方法切换，这是初步阶段，之后再考虑封装成桌面版，这一轮主要验证能否正常交互，改动之后你先用test.png测试一次，然后保留入口方便我手动测试和验证，注意列清楚验收清单
+
+### 助手（进度）
+
+我会在 Notebook 末尾加一个独立的交互入口。拖动时只移动右图红点，松手才调用 `warp_image`。我会先确认当前 Jupyter 环境支持哪种画布，再用 `test.png` 测试并列出手动验收步骤。
+
+当前 `enve` 环境已经装有 `ipympl`，可以用它接收 Notebook 画布的鼠标事件。我会把“锁定”做成单点锁定，锁住当前目标位置，重置则恢复初始点集和原图。
+
+用 `test.png` 跑的事件测试已经通过。红点在拖动中跟随，`warp_image` 只在松手时调用。加点、锁定、三种方法切换和重置也已验证。我正在用独立的 JupyterLab 页面检查真实鼠标事件能否到达内核。
+
+### 助手
+
+已在 [run.ipynb](run.ipynb) 末尾加入「MLS 交互验证」，可独立运行该代码格。[src/notebook_ui.py](src/notebook_ui.py) 中的 `MLSNotebook` 负责两个画布和控制点状态，复用 `warp_image`。用 `test.png` 的 300 × 375 预览、11 个初始控制点、固定边框、`alpha=1`、`grid_step=12` 测试。初始选择刚性变形，重置保留当前方法。
+
+已通过 `ipympl` 鼠标消息入口模拟按下、移动、松手和离开画布，同时实际调用 `warp_image` 核对结果。拖动中右图红点更新但调用次数为 0，松手后实际调用 1 次，结果图发生变化且左图坐标不动。锁定、解锁、左图加点及选点、三种方法切换、翻折回退和重置均通过。浏览器端的完整验证因当前环境限制连接本地 JupyterLab（`WinError 10013`）而未完成，VS Code 的画布显示仍需手动验收。
+
+### 手动验收清单
+
+1. 在 VS Code 重启当前 `enve` 内核，只运行「MLS 交互验证」代码格，看到原图、结果图和右侧红点。
+2. 把右图手腕附近的红点向右上拖约 8 像素。按住时图片内容不变，红点随鼠标移动。松手后结果更新，左图原点保持原位。
+3. 在左图空白处单击，两图各出现一个对应的新点。单击已有点只选中。
+4. 锁住选中点，标记变灰，右图该点保持当前目标位置。解锁后可以继续拖动。
+5. 切换仿射、相似、刚性，右图重新计算，控制点位置保留。
+6. 点击重置，恢复原图和初始 11 个点，清除新增点和锁定状态，保留当前方法。
+7. 大幅拖动至网格翻折，状态提示失败，图像和控制点回到上一次有效状态。
+
+## 2026-11-16 分析 MLS 渲染耗时与拖动微调
+
+### 用户
+
+实际测试中，功能上没有问题，但是存在几个小问题，当前的计算太慢，每次渲染花的时间太太长，做不到实时渲染，另外一个是微调位置容易被当成电机，先分析一下这两个问题的原因，不做改动
+
+### 助手（进度）
+
+我会对照拖动和渲染的代码，用 `test.png` 按 Notebook 的预览参数测一次耗时分布，再核对微调被当成点击的判定条件。这轮只分析，不改文件。
+
+### 助手
+
+#### 1. 为什么渲染慢
+
+**拖动期间只更新红点，松手后才同步计算整张图。** 所以拖动中看不到形变，是当前的事件设计。松手后仍要等几秒，主要是因为每次只移动一个点，也会重算整张输出图。 [notebook_ui.py](src/notebook_ui.py)
+
+我用 `test.png` 的 **300 × 375** 预览、刚性模式和 12 像素网格步长复测，`warp_image` 三次耗时的中位数为 **2.69 秒**。这个时间只衡量 Python 端的计算。另一次分段计时得到以下结果。 [warp.py](src/warp.py)
+
+| 阶段 | 本次调用次数 | 耗时 |
+|---|---:|---:|
+| MLS 网格顶点映射 | 858 | 0.15 秒 |
+| 牛顿反解 | 800 个网格 | 0.28 秒 |
+| `get_rgb` 双线性取样 | 112,500 | 1.89 秒 |
+| 其余开销 | — | 0.53 秒 |
+
+**最大的瓶颈是逐像素取样。** 当前代码对每个输出像素单独调用一次 `get_rgb`，每次都要检查输入、找到四个相邻像素、转换类型并插值。调大网格步长会减少网格计算，但输出仍是 112,500 个像素，取样次数基本不变。 [sampling.py](src/sampling.py)
+
+#### 2. 为什么微调会被当成点击
+
+松手时，代码用 `np.allclose(..., rtol=0, atol=1)` 比较红点的新旧位置。**只要横向和纵向位移都不超过 1 个图像像素，就只保留选中状态，舍弃这次移动。** 实测横移 `1.0` 像素会被舍弃，横移 `1.2` 像素才会提交。斜着移动 `(0.8, 0.8)` 也会被舍弃，因为阈值是逐轴比较的。
+
+这也解释了为什么红点按住时看起来已经移了一点，松手却弹回去。拖动时显示的是临时位置，松手通过阈值后才写入正式坐标。被舍弃的微调也不会累积。 [notebook_ui.py](src/notebook_ui.py)
+
+本轮只做了分析和计时，未改动文件。
+
+## 2026-11-16 确认提交整图变形和 Notebook 交互
+
+### 用户
+
+这部分我们之后可以考虑通过gpu优化矩阵乘等等方式，现阶段可以暂时使用现在的cpu计算。将最近几轮改动git并写进AI_LOG
+
+### 助手（进度）
+
+我会核对最近几轮的改动，把性能分析和暂用 CPU 的决定补进 `AI_LOG.md`，再尝试提交本轮文件。
+
+### 助手
+
+已将上一轮性能分析和现阶段保留 CPU 计算的决定补入 [AI_LOG.md](AI_LOG.md)。提交范围包括整图变形、Notebook 双画布交互、依赖和日志。
+
+当前会话的 `.git` 为只读，`git add` 无法创建 `.git/index.lock`，HEAD 仍是 `41c2f39`。在本机 PowerShell 执行以下命令可完成提交，成功后按既有格式追加 Git 返回的时间、完整 ID 和说明。
+
+```powershell
+Set-Location -LiteralPath 'D:\MLS_LAB'
+$mlsFiles = @('src/warp.py', 'src/notebook_ui.py', 'run.ipynb', 'requirements.txt', 'AI_LOG.md')
+git add -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git add failed' }
+git commit -m 'Add MLS image warping and Notebook controls' -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git commit failed' }
+
+$mlsCommit = @(git show -s --format='%cI%n%H%n%s' HEAD)
+if ($LASTEXITCODE -ne 0 -or $mlsCommit.Count -ne 3) { throw 'Could not read commit metadata' }
+$mlsLogPath = Join-Path (Get-Location) 'AI_LOG.md'
+$mlsLogText = [IO.File]::ReadAllText($mlsLogPath, [Text.UTF8Encoding]::new($false, $true))
+if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
+    $mlsRecord = "`n## Git提交`n`n- 提交时间 $($mlsCommit[0])`n- 完整提交 ID $($mlsCommit[1])`n- 提交说明 $($mlsCommit[2])`n"
+    [IO.File]::AppendAllText($mlsLogPath, $mlsRecord, [Text.UTF8Encoding]::new($false))
+}
+```
