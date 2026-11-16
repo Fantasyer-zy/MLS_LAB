@@ -471,3 +471,328 @@ $$
 所以右下角被往下拖了 $2$，而查询点 $(0.5,0.5)$ 往下移动了 $0.2$。也可以算出本次拟合的 $T=(0,-0.1)$，把它写成 $\ell_v(x,y)=(x,\ 0.3x+1.3y-0.1)$，直接代入 $(0.5,0.5)$ 得到同样的结果。
 
 **这个 $M,T$ 是为当前 $v$ 拟合的。** 换一个查询点，就要用那个点到 `p` 的距离重新算权重。实现时，如果查询点恰好等于某个 $p_i$，直接返回对应的 $q_i$，避免权重除以零。一般的仿射拟合需要至少三个不共线的源控制点，才能保证 $S$ 可逆。
+
+## 2026-11-16 实现仿射 MLS 核心函数
+
+### 用户
+
+我当前已经在目录中导入了image，其中有一个照片，我们前期的代码先用run.ipynb跑，我已经写完了open image的部分，接下来先完成MLS的核心代码，根据论文2.1部分，我们需要求出l_v(x)=(x-p_star)M + q_star，其中M=（sum(p^hat^T*weight*p^hat）)* sum(weight*p^hat^T*q^hat)，具体形式可以封装成一个函数MLS(p,q,v,alpha)，先做代码改动，不要直接git，等我检查完并确认再git
+
+随消息附图中的公式为
+
+$$
+M=\left(\sum_i \hat p_i^{\mathsf T}w_i\hat p_i\right)^{-1}\sum_jw_j\hat p_j^{\mathsf T}\hat q_j.
+$$
+
+### 助手（进度）
+
+我会查看 `run.ipynb` 的读图部分，在它后面加一个独立的 `MLS(p, q, v, alpha)` 代码单元，并用前面的数值例子核对结果。
+
+我看到磁盘上的 `D:\MLS_LAB\run.ipynb` 还是空文件，读不到你写的 `open image` 单元。请在编辑器里保存一次（`Ctrl+S`）。我会先写好并验证 MLS 函数，等读图单元保存后再把函数接在它后面。
+
+核心函数已通过数值验证。前面的算例输出了 `(0.5, 0.7)`，控制点命中和已知仿射变换也得到了预期结果。磁盘上的 `run.ipynb` 仍是空的，我会先保留你在编辑器里的读图内容。
+
+### 助手
+
+已实现 [src/mls.py](src/mls.py) 中的 `MLS(p, q, v, alpha)`。它按论文第 2.1 节构造矩阵并用 `np.linalg.solve` 求出 $M$，返回形状为 `(2,)` 的正向坐标 $(v-p^*)M+q^*$。
+
+磁盘上的 `run.ipynb` 仍是空文件，所以我先把函数放在 `src/mls.py`。保存你写的读图单元后，可以在下一格直接运行这段来检查结果。
+
+```python
+from src.mls import MLS
+
+p = [[0, 0], [2, 0], [0, 2], [2, 2]]
+q = [[0, 0], [2, 0], [0, 2], [2, 4]]
+MLS(p, q, [0.5, 0.5], alpha=1)  # array([0.5, 0.7])
+```
+
+这个算例已实测通过，也验证了控制点命中、恒等映射和平移。Git 提交等你确认。
+
+## 2026-11-16 仿射 MLS 测试及公式注释
+
+### 用户
+
+用几个点测试一下，测试代码可以写在run.ipynb中，检查本阶段修改，运行测试，完成Git提交。
+
+### 助手（进度）
+
+我会先检查 `run.ipynb` 和当前改动，再加一组可重复运行的坐标测试。测试通过后，我会提交本阶段文件，并按项目规则记录提交信息。
+
+磁盘上的 `run.ipynb` 仍是空文件。我会用现有的 `image/test.png` 加一格预览，再测试三个能手算复核的查询点，以及控制点命中、恒等、平移和已知仿射变换。
+
+三个查询点的结果都和手算一致，控制点及仿射性质测试也通过了。Git 在暂存时遇到写权限限制，无法创建 `.git/index.lock`。
+
+### 用户
+
+先补一下注释，标出代码与公式的对应关系
+
+### 助手（进度）
+
+我会在 `src/mls.py` 里把权重、质心、矩阵求解和最终求值逐段对应到论文公式，然后重跑测试。
+
+### 助手
+
+已在 [src/mls.py](src/mls.py) 补上公式对应的注释，标出了式 (1) 的距离权重、式 (3)–(4) 的质心与中心化、第 2.1 节的 $SM=C$，以及式 (5) 的正向求值。
+
+[run.ipynb](run.ipynb) 原先是空文件，这次用 `image/test.png` 加了图片预览，并逐格执行了测试。
+
+| 查询点 | 变形后坐标 |
+|---|---|
+| `(0.5, 0.5)` | `(0.5, 0.7)` |
+| `(1.0, 1.0)` | `(1.0, 1.5)` |
+| `(1.5, 1.5)` | `(1.5, 2.7)` |
+
+四个控制点的精确映射、恒等、平移、已知仿射变换和共线输入检查也全部通过。
+
+**Git 提交未完成。** 当前会话无法写入 `.git`，`git add` 创建 `.git/index.lock` 时被拒绝。可在本机 PowerShell 中执行下面的命令，提交成功后会从 Git 读取实际提交信息并追加到 `AI_LOG.md`。
+
+```powershell
+Set-Location D:\MLS_LAB
+git add -- src/mls.py run.ipynb AI_LOG.md
+if ($LASTEXITCODE -eq 0) {
+    git commit -m "Implement affine MLS forward mapping and tests" -- src/mls.py run.ipynb AI_LOG.md
+    if ($LASTEXITCODE -eq 0) {
+        $mlsCommitRecord = git log -1 --format='- 提交时间 %cI%n- 完整提交 ID %H%n- 提交说明 %s'
+        if ($LASTEXITCODE -eq 0) {
+            Add-Content -LiteralPath AI_LOG.md -Encoding utf8 -Value (@('', '## 仿射 MLS 正向映射提交', '') + $mlsCommitRecord)
+        }
+    }
+}
+```
+
+## 2026-11-16 仿射 MLS 提交确认
+
+### 用户
+
+测试结果正常，请完成git，把提交时间、完整版本号和提交说明记录到AI_LOG.md
+
+### 助手（进度）
+
+我会先核对当前暂存区和最新提交，再从 Git 读取实际的提交时间、完整哈希和说明，补进 `AI_LOG.md`。
+
+### 助手
+
+`git add` 仍无法创建 `D:\MLS_LAB\.git\index.lock`，本会话没有写入 `.git` 的权限。当前 HEAD 仍是 `d9468f3`，本阶段还没有可记录的提交 ID。
+
+在本机 PowerShell 执行下面这段。提交成功后，它会从 Git 读取实际的提交时间、完整 ID 和说明，并追加到 `AI_LOG.md`。
+
+```powershell
+Set-Location D:\MLS_LAB
+git add -- src/mls.py run.ipynb AI_LOG.md
+if ($LASTEXITCODE -ne 0) { throw "Git 暂存失败" }
+
+git commit -m "Implement affine MLS forward mapping and tests" -- src/mls.py run.ipynb AI_LOG.md
+if ($LASTEXITCODE -ne 0) { throw "Git 提交失败" }
+
+$mlsCommitRecord = git log -1 --format='- 提交时间 %cI%n- 完整提交 ID %H%n- 提交说明 %s'
+if ($LASTEXITCODE -ne 0) { throw "读取提交信息失败" }
+
+Add-Content -LiteralPath AI_LOG.md -Encoding utf8 -Value (@('', '## 仿射 MLS 正向映射提交', '') + $mlsCommitRecord)
+```
+
+## Git提交
+
+- 提交时间 2026-11-16T16:51:36+08:00
+- 完整提交 ID 2f2ab63ffd349741e279fe2ce8c124931c549130
+- 提交说明 Implement affine MLS forward mapping and tests
+
+## 2026-11-16 修复 AI_LOG 乱码并补记代码改动对话
+
+### 用户
+
+AI_LOG中出现了解码错误，另外，如果本轮出现的代码改动，不是只将git记录写进AI_LOG，对话也要写进AI_LOG
+
+### 助手（进度）
+
+我会先检查 `AI_LOG.md` 的原始字节和 Git 中的版本，定位损坏的段落，再把本阶段代码改动的对话补齐。
+
+乱码只出现在提交时间、完整 ID 和提交说明这三个中文标签里，提交数据本身和旧记录都完整。我已从 Git 核对这笔提交，会用实际数据重写条目，再补上实现、测试和注释的对话。
+
+### 助手
+
+已修复 [AI_LOG.md](AI_LOG.md) 中三个乱码的字段名，从 Git 重新核对并记录了 `2f2ab63` 的提交时间、完整哈希和说明。
+
+已补齐本阶段实现、测试、公式注释和提交确认的对话。旧记录逐字节保留，文件通过严格 UTF-8 校验。
+
+## 2026-11-16 实现相似 MLS 正向映射
+
+### 用户
+
+同理，我们可以实现相似变换，整个过程与仿射变换相近，相似变换中需要约束M^T @ M 是单位阵的倍数，对应于论文的2.2，我们需要求出f_s(v) = (sum(q^hat * A_i / mu_s)) + q_star，其中A_i的求解公式如图所示，其中的weight与上一步MLS中的一致，根据公式同理实现MLS_SIMI
+
+![论文第 2.2 节的 A_i 公式](reference/mls_similarity_ai.png)
+
+截图取自仓库内论文 PDF 第 3 页的式 (7)。 [mls.pdf](literature/mls.pdf)
+
+### 助手（进度）
+
+我会核对论文第 2.2 节的 $A_i$ 和垂直向量符号，再复用现有的权重与质心计算，实现 `MLS_SIMI` 并用已知的旋转、缩放和平移验证。
+
+### 助手
+
+已在 [src/mls.py](src/mls.py) 实现 `MLS_SIMI(p, q, v, alpha)`，返回形状为 `(2,)` 的正向坐标。它与仿射 `MLS` 共用距离权重、加权质心和控制点命中逻辑。
+
+实现按论文第 2.2 节计算 $\mu_s=\sum_i w_i\lVert\hat p_i\rVert^2$，再按式 (7) 构造每个 $2\times2$ 的 $A_i$。代码用行向量 $\hat q_i$ 右乘 $A_i$，相加后除以 $\mu_s$，最后加回 $q^*$。 [mls.pdf](literature/mls.pdf)
+
+~~~python
+from src.mls import MLS_SIMI
+
+v_new = MLS_SIMI(p, q, v, alpha=1)
+~~~
+
+前面拖动右下角的例子中，查询点 `(0.5, 0.5)` 得到约 `(0.5, 0.67857143)`。已验证旋转、统一缩放和平移，并与独立的约束最小二乘计算对照了 100 组输入。原仿射 Notebook 的测试也全部通过。
+
+本轮对话已追加到 [AI_LOG.md](AI_LOG.md)。
+
+## 2026-11-16 刚性 MLS 两个模长的关系
+
+### 用户
+
+对于刚性变换部分，最终求f_r(v)的公式中先乘以|v-p*|，再除以向量f_r(v)的模长，这两个是在常系数上有什么关联吗，因为我觉得整个形式应该跟MLS仿射变换类似
+
+### 助手（进度）
+
+我会核对论文第 2.3 节里带波浪号的向量和最终坐标的定义，再看这两个模长的比值怎样对应到仿射 MLS 的矩阵形式。
+
+### 助手
+
+有。**对固定的查询点 $v$，两个模长满足 $\lVert\tilde f_r(v)\rVert=\mu_r\lVert v-p^*\rVert$。** 因此，在两者都非零时，公式里的模长之比就是 $1/\mu_r$。论文式 (8) 的分母是加回 $q^*$ 之前的中间向量 $\tilde f_r(v)=\sum_i\hat q_i A_i$ 的模长。 [mls.pdf](literature/mls.pdf)
+
+### 这个比例从哪里来？
+
+记 $d=v-p^*$。按论文的行向量约定，中间向量可以写成 $\tilde f_r(v)=dB$，其中
+
+$$
+B=\begin{bmatrix}a&b\\-b&a\end{bmatrix},
+\qquad
+a=\sum_i w_i\,\hat p_i\cdot\hat q_i,
+\qquad
+b=\sum_i w_i\,\hat p_i^\perp\cdot\hat q_i.
+$$
+
+两列互相垂直，长度都是 $\mu_r=\sqrt{a^2+b^2}$。所以 $B/\mu_r$ 是旋转矩阵，$dB$ 就是把 $d$ 旋转后再放大 $\mu_r$ 倍。式 (8) 除以 $\lVert dB\rVert$ 取出这个方向，再乘 $\lVert d\rVert$ 恢复原来的长度。合起来就是
+
+$$
+f_r(v)=\frac{\lVert d\rVert}{\lVert dB\rVert}\,dB+q^*
+=d\underbrace{\frac{B}{\mu_r}}_{M_r}+q^*.
+$$
+
+比如 $d=(3,4)$，拟合出的 $B$ 把它旋转并放大两倍，得到 $dB=(-8,6)$。两者的模长分别是 $5$ 和 $10$，相除得 $1/2$，所以刚性变换后的位移是 $(-4,3)$，长度仍为 $5$。
+
+### 和仿射 MLS 的对应
+
+三种变换都可以写成 **$f(v)=(v-p^*)M+q^*$**，各自拟合的 $M$ 如下。
+
+| 变换 | 局部矩阵 $M$ | 对位移的作用 |
+|---|---|---|
+| 仿射 | $S^{-1}C$ | 允许旋转、剪切和非均匀缩放 |
+| 相似 | $B/\mu_s$ | 旋转并统一缩放，缩放倍数为 $\mu_r/\mu_s$ |
+| 刚性 | $B/\mu_r$ | 旋转，保留位移长度 |
+
+$\mu_r$ 对这次局部拟合是一个标量。换一个 $v$，权重会变，$\mu_r$ 也可能变。若 $v=p^*$，结果直接是 $q^*$。若 $\mu_r=0$，控制点没有确定唯一的旋转方向。
+
+## 2026-11-16 实现刚性 MLS 正向映射并测试
+
+### 用户
+
+这样相比与MLS_SIMI，MLS_RIG应该只需要考虑计算向量f_r(v)以及mu_r的计算其他的weight和A与实验二接近，仿照MLS_SIMI实现SIMI_RIG,其中mu_r的公式如截图所示。另外要求你可以将截图也写进AI_LOG，可以新建一个reference文件夹单独存放这些截图。另外，我发现上一轮代码改动，也就是编写MLS_SIMI的对话日志在AI_LOG中丢失，注意补上去。这一轮先不用git，编写完之后选取几个点进行测试，并给我汇报具体测试形式和测试结果
+
+### 助手（进度）
+
+我会先检查 `MLS_SIMI` 和日志的现状，再按论文第 2.3 节实现 `SIMI_RIG`。公式截图会放进 `reference/`，最后用几组带预期坐标的测试核对结果。
+
+### 用户
+
+这是mu_r的计算方式
+
+![论文第 2.3 节的 μ_r 公式](reference/mls_rigid_mu_r.png)
+
+原消息附有截图。此处嵌入仓库内论文 PDF 第 4 页的同一公式。 [mls.pdf](literature/mls.pdf)
+
+### 助手（进度）
+
+收到。图里的 $\mu_r$ 是两个加权内积的平方和开方。我也确认了 `AI_LOG.md` 里缺少 `MLS_SIMI` 那一轮的条目，会补回原对话。
+
+刚性和相似函数现在共用 $A_i$ 和加权位移的计算。测试会分别检查已知旋转加平移的坐标，以及只拖动一个角点时，相对质心的位移是否保持等长。
+
+附件原文件暂时无法写入工作区。我会先从仓库里的论文第 4 页截取同一个 $\mu_r$ 公式，并在日志里注明图片来源。
+
+### 助手
+
+That approval request is no longer active. Please retry the action if you still want ChatGPT to continue with it.
+
+### 用户
+
+继续
+
+### 助手（进度）
+
+我会接着检查刚性 MLS 的改动、测试和日志，把公式截图补到 `reference/`，再汇报具体测试结果。
+
+原附件仍未能取回。我会从仓库里的论文截取第 2.2 节的 $A_i$ 和第 2.3 节的 $\mu_r$，并在日志中标明来源。Notebook 里会加入可复跑的刚性坐标测试。
+
+### 助手
+
+That approval request is no longer active. Please retry the action if you still want ChatGPT to continue with it.
+
+### 用户
+
+重新
+
+### 助手（进度）
+
+我会从工作区已有的改动接着做，先核对 Notebook 的运行结果，再补齐 `AI_LOG.md` 里的对话和截图。
+
+Notebook 的五个代码单元已逐格通过。三组旋转加平移的坐标都和手算一致，拖动右下角的三组测试也保持了相对加权质心的距离。
+
+### 助手
+
+刚性 MLS 已实现为 [src/mls.py](src/mls.py) 中的 `SIMI_RIG(p, q, v, alpha)`。它与 `MLS_SIMI` 共用权重、质心和 $\tilde f_r(v)=\sum_i\hat q_iA_i$ 的计算，用 $\mu_r$ 归一化得到 $f_r(v)=\tilde f_r(v)/\mu_r+q^*$。
+
+[run.ipynb](run.ipynb) 的五个代码单元均已逐格执行通过。刚性测试取 $\alpha=1$，源控制点是边长为 2 的正方形四角。
+
+| 查询点 | 旋转加平移，预期与实测一致 | 只把右下角从 $(2,2)$ 拖到 $(2,4)$ 的实测坐标 |
+|---|---|---|
+| $(0.5,0.5)$ | $(2.5,-1.5)$ | $(0.48578619,0.65928125)$ |
+| $(1,1)$ | $(2,-1)$ | $(1,1.5)$ |
+| $(1.5,1.5)$ | $(1.5,-0.5)$ | $(1.52848243,2.80221778)$ |
+
+旋转加平移使用 $(x,y)\mapsto(3-y,x-2)$ 直接计算预期坐标。拖点测试逐点比较 $\|v-p^*\|$ 和 $\|f_r(v)-q^*\|$，三组长度都在 $10^{-10}$ 容差内一致。四个控制点均精确映射到目标位置。另用 SVD 对照了 100 组随机输入，刚性坐标的最大误差约 $7.3\times10^{-15}$。
+
+已补回 `MLS_SIMI` 对话并记录本轮实现与测试。原附件未能取回，日志中嵌入的是仓库论文里同一组公式的截图。本轮未暂存、未提交。
+
+## 2026-11-16 确认提交相似与刚性 MLS
+
+### 用户
+
+将这两轮代码关于MLS_SIMI和MLS_RIG的代码提交，并同理将日志写进AI_LOG.md，格式可以参照AI_LOG中上一次的格式
+
+### 助手（进度）
+
+我会先核对这两轮的改动和上一笔提交的日志格式，再提交本阶段文件，并把 Git 返回的提交信息写进 `AI_LOG.md`。
+
+### 助手
+
+本轮未能提交。工作区的 `.git` 为只读，`git add` 创建 `.git/index.lock` 时被拒绝。上一笔提交仍是 `2f2ab63`，本次对话已补入 [AI_LOG.md](AI_LOG.md)。
+
+在本机 PowerShell 粘贴以下命令，可把两轮改动合并为一次提交，并在成功后按上一次的格式追加实际提交时间、完整 ID 和说明。日志条目以 UTF-8 写入。
+
+```powershell
+Set-Location -LiteralPath 'D:\MLS_LAB'
+$mlsFiles = @('src/mls.py', 'run.ipynb', 'AI_LOG.md',
+    'reference/mls_rigid_mu_r.png', 'reference/mls_similarity_ai.png')
+git add -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git add failed' }
+
+git commit -m 'Implement similarity and rigid MLS forward mappings' -- $mlsFiles
+if ($LASTEXITCODE -ne 0) { throw 'Git commit failed' }
+
+$mlsCommit = @(git show -s --format='%cI%n%H%n%s' HEAD)
+if ($LASTEXITCODE -ne 0 -or $mlsCommit.Count -ne 3) { throw 'Could not read commit metadata' }
+$mlsLogPath = Join-Path (Get-Location) 'AI_LOG.md'
+$mlsLogText = [IO.File]::ReadAllText($mlsLogPath, [Text.UTF8Encoding]::new($false, $true))
+if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
+    $mlsRecord = "`n## Git提交`n`n- 提交时间 $($mlsCommit[0])`n- 完整提交 ID $($mlsCommit[1])`n- 提交说明 $($mlsCommit[2])`n"
+    [IO.File]::AppendAllText($mlsLogPath, $mlsRecord, [Text.UTF8Encoding]::new($false))
+}
+```
