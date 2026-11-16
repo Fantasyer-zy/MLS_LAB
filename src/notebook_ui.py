@@ -55,7 +55,7 @@ class MLSNotebook:
         self.result = self.image
         self._selected = None
         self._drag_position = None
-        self._drag_offset = None
+        self._drag_start = None
         self._mode = 'rigid'
 
         self._left, self._left_axes, _, self._left_markers = _make_canvas(self.image)
@@ -161,11 +161,14 @@ class MLSNotebook:
         self._drag_position = None
         if self._selected is not None and not self.locked[self._selected]:
             self._drag_position = self.target_points[self._selected].copy()
-            self._drag_offset = self._drag_position - [event.xdata, event.ydata]
+            self._drag_start = np.array([event.xdata, event.ydata])
         self._draw_points()
 
     def _drag_target(self, event):
-        return np.clip(self._drag_offset + [event.xdata, event.ydata], 0, self._last_pixel)
+        # 先算鼠标位移，原位松手时位移精确为零，并保留抓取时的偏移。
+        displacement = np.array([event.xdata, event.ydata]) - self._drag_start
+        position = self.target_points[self._selected] + displacement
+        return np.clip(position, 0, self._last_pixel)
 
     def _move_drag(self, event):
         if self._drag_position is not None and event.inaxes is self._right_axes:
@@ -179,8 +182,8 @@ class MLSNotebook:
         self._drag_position = None
         if event.inaxes is self._right_axes:
             position = self._drag_target(event)
-            # 无移动的点击只负责选点。
-            if not np.allclose(position, self.target_points[self._selected], rtol=0, atol=1):
+            # 原位松手只选点，亚像素位移也应提交。
+            if not np.array_equal(position, self.target_points[self._selected]):
                 targets = self.target_points.copy()
                 targets[self._selected] = position
                 if self._calculate(self.source_points, targets, self._mode):
