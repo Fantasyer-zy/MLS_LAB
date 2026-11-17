@@ -1,12 +1,26 @@
 import operator
+from pathlib import Path
 
 import ipywidgets as widgets
 import numpy as np
 from ipympl.backend_nbagg import Canvas, FigureManager
 from matplotlib.backend_bases import MouseButton
 from matplotlib.figure import Figure
+from PIL import Image
 
-from .warp import _image_grid, warp_image
+from .project_io import MLSProject, read_project, write_png, write_project
+from .warp import _deform_grid, _image_grid, _render_grid, warp_image
+
+
+def _preview_image(image, size):
+    if image.shape[:2][::-1] == size:
+        return image
+    preview = Image.fromarray(image).resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+    return np.asarray(preview)
+
+
+def _frame_points(grid):
+    return np.concatenate((grid[0], grid[-1], grid[1:-1, 0], grid[1:-1, -1]))
 
 
 def _make_canvas(image):
@@ -27,12 +41,17 @@ def _make_canvas(image):
 
 
 class MLSNotebook:
-    """Notebook 中的 MLS 交互预览。保留实例并 display(app.widget)。"""
+    """Notebook 中的 MLS 交互预览。控制点与步长以预览像素为单位。"""
 
-    def __init__(self, image, points, *, alpha=1, grid_step=12):
-        self.image = np.asarray(image)
-        if self.image.ndim != 3 or self.image.shape[2] != 3 or min(self.image.shape[:2]) < 3:
+    def __init__(self, image, points, *, alpha=1, grid_step=12, preview_size=None):
+        self.original_image = np.asarray(image)
+        original = self.original_image
+        if original.ndim != 3 or original.shape[2] != 3 or min(original.shape[:2]) < 3:
             raise ValueError('Expected an RGB image with height and width of at least 3.')
+        size = original.shape[:2][::-1] if preview_size is None else tuple(preview_size)
+        if len(size) != 2 or min(size) < 3:
+            raise ValueError('Preview width and height must be at least 3.')
+        self.image = _preview_image(original, size)
         height, width = self.image.shape[:2]
         self._last_pixel = np.array([width - 1, height - 1])
         self._initial_points = np.array(points, dtype=float, copy=True)
@@ -46,8 +65,8 @@ class MLSNotebook:
         self.grid_step = operator.index(grid_step)
         if not np.isfinite(self.alpha) or self.alpha <= 0 or self.grid_step <= 0:
             raise ValueError('alpha and grid_step must be positive.')
-        grid = _image_grid(height, width, self.grid_step)
-        self._frame = np.concatenate((grid[0], grid[-1], grid[1:-1, 0], grid[1:-1, -1]))
+        self._grid = _image_grid(height, width, self.grid_step)
+        self._frame = _frame_points(self._grid)
 
         self.source_points = points.copy()
         self.target_points = points.copy()
@@ -58,7 +77,7 @@ class MLSNotebook:
         self._drag_start = None
         self._mode = 'rigid'
 
-        self._left, self._left_axes, _, self._left_markers = _make_canvas(self.image)
+        self._left, self._left_axes, self._source_artist, self._left_markers = _make_canvas(self.image)
         self._right, self._right_axes, self._result_artist, self._right_markers = _make_canvas(self.image)
         self.method = widgets.Dropdown(
             options=[('仿射', 'affine'), ('相似', 'similarity'), ('刚性', 'rigid')],
@@ -66,6 +85,11 @@ class MLSNotebook:
         )
         self.lock_button = widgets.Button(description='锁定选中点', disabled=True)
         self.reset_button = widgets.Button(description='重置')
+        self.project_path = widgets.Text(value='mls_project.mls.npz', description='项目路径')
+        self.png_path = widgets.Text(value='mls_result.png', description='PNG 路径')
+        self.save_project_button = widgets.Button(description='保存项目')
+        self.load_project_button = widgets.Button(description='载入项目')
+        self.export_png_button = widgets.Button(description='导出 PNG')
         self.status = widgets.Label(value='点左图添加控制点，拖动右图红点，松手后更新结果。')
 
         left_panel = widgets.VBox([widgets.HTML('<b>原图</b>'), self._left])
@@ -75,6 +99,9 @@ class MLSNotebook:
             widgets.HBox([self.method, self.lock_button, self.reset_button],
                          layout=widgets.Layout(flex_flow='row wrap')),
             widgets.HBox([left_panel, right_panel], layout=widgets.Layout(flex_flow='row wrap')),
+            widgets.HBox([self.project_path, self.save_project_button, self.load_project_button],
+                         layout=widgets.Layout(flex_flow='row wrap')),
+            widgets.HBox([self.png_path, self.export_png_button], layout=widgets.Layout(flex_flow='row wrap')),
             self.status,
         ])
         self._left.mpl_connect('button_press_event', self._click_source)
@@ -85,9 +112,100 @@ class MLSNotebook:
         self.method.observe(self._change_method, names='value')
         self.lock_button.on_click(self._toggle_lock)
         self.reset_button.on_click(self._reset)
+        self.save_project_button.on_click(
+            lambda _: self._file_action('保存项目', self.project_path, self.save_project)
+        )
+        self.load_project_button.on_click(
+            lambda _: self._file_action('载入项目', self.project_path, self.load_project)
+        )
+        self.export_png_button.on_click(
+            lambda _: self._file_action('导出 PNG', self.png_path, self.export_png)
+        )
         self._draw_points()
         self._left.draw()
         self._right.draw()
+
+    def _file_action(self, label, field, action):
+        filename = field.value.strip()
+        if not filename:
+            self.status.value = '请输入文件路径。'
+            return
+        self.status.value = f'正在{label}…'
+        try:
+            action(filename)
+        except (OSError, TypeError, ValueError, np.linalg.LinAlgError) as error:
+            self.status.value = f'{label}失败。{error}'
+        else:
+            self.status.value = f'{label}完成。{filename}'
+
+    def save_project(self, path):
+        """保存当前已提交的编辑状态与原分辨率图像。"""
+        project = MLSProject(
+            image=self.original_image, preview_size=self.image.shape[:2][::-1],
+            p=self.source_points, q=self.target_points, locked=self.locked,
+            method=self._mode, alpha=self.alpha, grid_step=self.grid_step,
+            initial_p=self._initial_points,
+        )
+        write_project(Path(path).expanduser(), project)
+
+    def load_project(self, path):
+        """完整读入并验证预览后，再替换当前画布及编辑状态。"""
+        project = read_project(Path(path).expanduser())
+        image = _preview_image(project.image, project.preview_size)
+        height, width = image.shape[:2]
+        grid = _image_grid(height, width, project.grid_step)
+        frame = _frame_points(grid)
+        result = image
+        if not np.array_equal(project.p, project.q):
+            result = warp_image(
+                image, np.concatenate((frame, project.p)), np.concatenate((frame, project.q)),
+                transform_type=project.method, alpha=project.alpha, grid_step=project.grid_step,
+            )
+
+        resized = image.shape[:2] != self.image.shape[:2]
+        self.original_image, self.image, self.result = project.image, image, result
+        self._last_pixel = np.array([width - 1, height - 1])
+        self._grid, self._frame = grid, frame
+        self.source_points, self.target_points = project.p, project.q
+        self.locked, self._initial_points = project.locked, project.initial_p
+        self.alpha, self.grid_step = project.alpha, project.grid_step
+        self._selected = self._drag_position = self._drag_start = None
+        self._mode = project.method
+        self.method.value = project.method
+        self._source_artist.set_data(image)
+        self._result_artist.set_data(result)
+        if resized:
+            extent = (-0.5, width - 0.5, height - 0.5, -0.5)
+            for canvas, axes, artist in (
+                (self._left, self._left_axes, self._source_artist),
+                (self._right, self._right_axes, self._result_artist),
+            ):
+                artist.set_extent(extent)
+                axes.set_xlim(extent[:2])
+                axes.set_ylim(extent[2:])
+                canvas.figure.set_size_inches(width / 100, height / 100)
+        self._draw_points()
+
+    def export_png(self, path):
+        """把已提交的变形按原图分辨率导出，不含画布标记。"""
+        path = Path(path).expanduser()
+        if path.exists():
+            raise FileExistsError(f'PNG 文件已存在，请另选路径。{path}')
+
+        original = self.original_image
+        if np.array_equal(self.source_points, self.target_points):
+            result = original
+        elif original.shape[:2] == self.image.shape[:2]:
+            result = self.result
+        else:
+            warped_grid = _deform_grid(
+                self._grid, np.concatenate((self._frame, self.source_points)),
+                np.concatenate((self._frame, self.target_points)), self._mode, self.alpha,
+            )
+            # 复用预览的四边形映射，只把采样网格放大到原图坐标。
+            scale = (np.array(original.shape[:2][::-1]) - 1) / self._last_pixel
+            result = _render_grid(original, self._grid * scale, warped_grid * scale)
+        write_png(path, result)
 
     def _draw_points(self, *, right_only=False):
         shown_targets = self.target_points.copy()
