@@ -3,7 +3,7 @@ import operator
 import numpy as np
 
 from .mls import MLS, MLS_RIG, MLS_SIMI
-from .sampling import get_rgb
+from .sampling import _sample_pixels
 
 
 _TRANSFORMS = {'affine': MLS, 'similarity': MLS_SIMI, 'rigid': MLS_RIG}
@@ -46,7 +46,13 @@ def _render_grid(image, grid, warped_grid):
     height, width = image.shape[:2]
     output = np.zeros_like(image)
     filled = np.zeros((height, width), dtype=bool)
-    integer_rgb = image.dtype.kind in 'ui'
+    integer_pixels = image.dtype.kind in 'ui'
+    has_alpha = image.shape[2] == 4
+    sampling_image = image
+    if has_alpha:
+        # 预乘 alpha 后取样，透明像素里隐藏的颜色不会混进可见边缘。
+        sampling_image = image.astype(np.float64)
+        sampling_image[..., :3] *= sampling_image[..., 3:4]
 
     for row in range(grid.shape[0] - 1):
         for col in range(grid.shape[1] - 1):
@@ -85,9 +91,12 @@ def _render_grid(image, grid, warped_grid):
             start = grid[row, col]
             span = grid[row + 1, col + 1] - start
             source_xy = start + np.clip(st, 0, 1) * span
-            colors = np.array([get_rgb(image, x, y) for x, y in source_xy])
+            colors = _sample_pixels(sampling_image, source_xy[:, 0], source_xy[:, 1])
+            if has_alpha:
+                rgb, alpha = colors[:, :3], colors[:, 3:4]
+                np.divide(rgb, alpha, out=rgb, where=alpha > 0)
             x, y = pixels.T
-            output[y, x] = np.rint(colors) if integer_rgb else colors
+            output[y, x] = np.rint(colors) if integer_pixels else colors
             filled[y, x] = True
 
     return output
@@ -116,20 +125,21 @@ def _deform_grid(grid, source_points, target_points, transform_type, alpha):
 def warp_image(
     image, source_points, target_points, transform_type='affine', alpha=1, grid_step=16
 ):
-    """对 RGB 图像做 MLS 变形，返回相同形状和 dtype 的 NumPy 图像。
+    """对 RGB 或 RGBA 图像做 MLS 变形，返回相同形状和 dtype 的 NumPy 图像。
 
-    image 为 (H, W, 3) 的 RGB 数组或 RGB Pillow 图像，H、W 至少为 2。
+    image 为 (H, W, 3) 或 (H, W, 4) 的数组或 Pillow 图像，H、W 至少为 2。
     source_points 和 target_points 均为 (N, 2) 的 (x, y) 像素坐标。
     transform_type 可取 affine、similarity、rigid，alpha 为正权重指数。
     grid_step 是正整数像素步长，最后一格延伸至图像边缘。
     输出沿用输入画布。正向和反向的凸格子均可取样，无法反解的格子跳过。
-    重叠像素采用按行扫描时第一个成功取色的格子，未覆盖像素填黑。
+    重叠像素采用按行扫描时第一个成功取色的格子。
+    RGB 的未覆盖像素填黑，RGBA 的未覆盖像素全透明。
     """
     image = np.asarray(image)
-    if image.ndim != 3 or image.shape[2] != 3 or min(image.shape[:2]) < 2:
-        raise ValueError('Expected an RGB image of shape (H, W, 3), with H and W at least 2.')
+    if image.ndim != 3 or image.shape[2] not in (3, 4) or min(image.shape[:2]) < 2:
+        raise ValueError('Expected an RGB or RGBA image with height and width of at least 2.')
     if image.dtype.kind not in 'uif':
-        raise ValueError('RGB pixels must use an integer or floating-point dtype.')
+        raise ValueError('Image pixels must use an integer or floating-point dtype.')
     step = operator.index(grid_step)
     if step <= 0:
         raise ValueError('grid_step must be a positive integer.')

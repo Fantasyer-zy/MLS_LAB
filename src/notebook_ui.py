@@ -46,8 +46,8 @@ class MLSNotebook:
     def __init__(self, image, points, *, alpha=1, grid_step=12, preview_size=None):
         self.original_image = np.asarray(image)
         original = self.original_image
-        if original.ndim != 3 or original.shape[2] != 3 or min(original.shape[:2]) < 3:
-            raise ValueError('Expected an RGB image with height and width of at least 3.')
+        if original.ndim != 3 or original.shape[2] not in (3, 4) or min(original.shape[:2]) < 3:
+            raise ValueError('Expected an RGB or RGBA image with height and width of at least 3.')
         size = original.shape[:2][::-1] if preview_size is None else tuple(preview_size)
         if len(size) != 2 or min(size) < 3:
             raise ValueError('Preview width and height must be at least 3.')

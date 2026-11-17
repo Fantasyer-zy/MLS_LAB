@@ -648,7 +648,7 @@ v_new = MLS_SIMI(p, q, v, alpha=1)
 
 ### 用户
 
-对于刚性变换部分，最终求f_r(v)的公式中先乘以|v-p*|，再除以向量f_r(v)的模长，这两个是在常系数上有什么关联吗，因为我觉得整个形式应该跟MLS仿射变换类似
+对于刚性变换部分，最终求f_r(v)的公式中先乘以|v-p\*|，再除以向量f_r(v)的模长，这两个是在常系数上有什么关联吗，因为我觉得整个形式应该跟MLS仿射变换类似
 
 ### 助手（进度）
 
@@ -1125,6 +1125,10 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 我会从 Git 读取这次拖动修复的提交信息，核对 `AI_LOG.md` 后按现有格式补进去。
 
+### 用户
+
+continue
+
 ### 助手
 
 已从 Git 核对拖动判定修复的提交，并按既有格式补入 [AI_LOG.md](AI_LOG.md)。
@@ -1184,9 +1188,9 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-17 允许局部网格翻折后继续渲染
 
-### 用户（节选）
+### 用户
 
-先查看最新的AI_LOG，关于第一个问题，也就是出现变形错误的问题，[…] 我觉得出现翻折也没问题
+先查看最新的AI_LOG，关于第一个问题，也就是出现变形错误的问题，我们旧项目那个并没有加这个单独的禁止，我觉得出现翻折也没问题
 
 ### 助手
 
@@ -1254,3 +1258,120 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 - 提交时间 2026-11-17T12:56:08+08:00
 - 完整提交 ID a7700377972b1f00eb116267c258d4450ef0298c
 - 提交说明 Add MLS project I/O and render folded grids
+
+## 2026-11-17 保留透明素材的 RGBA 通道
+
+### 用户
+
+接下来考虑透明度的问题，我导入的原图grid.webp是RGBA，读图后的会convert成RGB，这会让透明背景变黑、半透明蓝线变深，我倾向于让透明素材导出时保留透明度
+
+### 助手（进度）
+
+我会让透明图从读入、变形到 PNG 导出都保留 alpha 通道。也会用 `grid.webp` 验证透明背景和半透明蓝线，并检查现有 RGB 图片和项目还能正常使用。
+
+直接导出的 PNG 已与 `grid.webp` 的四个通道逐像素一致。变形取样也改成了先按透明度给颜色加权，再做双线性插值。半透明蓝线旁的透明像素就不会把隐藏的底色混进边缘。
+
+### 助手
+
+[run.ipynb](run.ipynb) 的读图入口通过 [src/project_io.py](src/project_io.py) 保留源图的透明度。带透明度的素材以 RGBA 读入，预览、项目保存和载入、变形及原尺寸 PNG 导出都保留 alpha 通道。单元内双线性取样先预乘 alpha，再还原可见颜色。未被有效网格覆盖的位置在 RGBA 输出中保持透明。 [src/warp.py](src/warp.py)
+
+用实际的 `image/grid.webp` 验证。未变形导出的 `960 × 600` RGBA PNG 与原图四通道逐像素一致。将上次出现局部翻折的 `(16, -12)` 拖动保存并载入，预览逐像素一致。变形 PNG 里有 326,708 个全透明像素和 249,292 个半透明像素，可见像素蓝通道仍处于原图的 230–231 范围。
+
+合成用例中，`(171, 217, 230, 122)` 的蓝线与全透明像素做半像素插值，得到 `(171, 217, 230, 61)`，确认透明位置的隐藏颜色没有影响可见线条。旧项目格式的 RGB 文件仍可载入。`test.png` 上仿射、相似和刚性三种非恒等 RGB 变形均与此前 Git 版本逐像素一致。Notebook 的 10 个代码单元运行通过。
+
+重启内核后运行「MLS 交互验证」，用新 PNG 文件名重新导出即可。
+
+## 2026-11-17 排查导出实测文件的透明度
+
+### 用户
+
+我刚才实测的过程中并没有保留原来的透明度，output中的webp是实测结果，这是什么问题
+
+### 助手（进度）
+
+我会直接检查 `output/` 里这张 WebP 的透明通道，再对照 Notebook 的读取和导出路径，确认透明度是在哪一步丢失的。
+
+实测文件的内容是 RGB PNG，文件名虽然是 `.webp`，但里面没有 alpha 通道。我会核对内核日志，并用当前代码复跑一次同名后缀的导出，看看问题出在文件后缀还是画布中的图像状态。
+
+### 助手
+
+[output/result_grid_test.webp](output/result_grid_test.webp) 的文件签名和实际格式是 PNG，图像模式是 RGB，尺寸为 `960 × 600`。原图 [image/grid.webp](image/grid.webp) 是 RGBA，含 400,000 个完全透明像素及 176,000 个半透明像素。原图在固定边界处的 `(11, 1)` 像素为 `(171, 217, 230, 61)`，实测导出只保存了三个颜色通道。
+
+[project_io.py](src/project_io.py) 的导出按钮固定写 PNG 内容。用新 Python 进程执行当前 [run.ipynb](run.ipynb) 的交互入口并变形，原图数组形状为 `(600, 960, 4)`，预览为 `(188, 300, 4)`。即使写成 `.webp` 文件名，复测仍得到 RGBA PNG，含 326,708 个全透明像素和 249,292 个半透明像素。给同一导出函数传入 RGB 会话则得到 RGB PNG。实测的透明度丢失来自导出时已经是 RGB 的图像状态，后缀只造成格式和文件名不一致。
+
+VS Code 日志显示当日 13:12:54 内核已重启，实测导出文件写于 13:15:02，无法从现有记录确认 RGB 状态来自编辑器里的旧入口，还是之前保存的 RGB 项目。复测时，打开磁盘上的最新版 Notebook，用 `interactive_image = read_image("image/grid.webp")` 新建会话，再核对 `mls_app.original_image.shape` 与 `mls_app.result.shape` 的最后一维是否都是 4，然后以新 `.png` 文件名导出。此次排查保留原始实测文件。
+
+## 2026-11-17 补全 AI_LOG 中的用户原文
+
+### 用户
+
+中间补充一下，刚才检查AI_LOG的过程中发现你把部分用户的输入给节选了，这部分要保留完整，这一轮更新一下AI_LOG
+
+### 助手（进度）
+
+我会把 `AI_LOG.md` 里的用户段落和能核对到的原始消息逐条比对，补回节选的内容。找不到原文的早期条目会保留现状，我会告诉你哪些还缺原文。
+
+已找到「允许局部网格翻折」那条节选的完整原文。它和下一节是两条不同的消息。我会保留各自的记录，并核对同一项目会话里是否还有缺漏。
+
+### 助手
+
+已更新 [AI_LOG.md](AI_LOG.md)。恢复了「允许局部网格翻折」一节的用户原文，按原文恢复了刚性变换提问里的公式写法，并补记了此前漏掉的 `continue`。本轮留言也已完整写入。
+
+## 2026-11-17 RGBA 透明度复测
+
+### 用户
+
+重新实测了透明度的问题，原输入是grid.webp，当前已经能够正常打开和保存RGBA型的图像，测试结果保存在result_grid_retest.webp，将这轮修复git并写进AI_LOG，注意保留测试和验证的过程
+
+### 助手（进度）
+
+我会核对 `result_grid_retest.webp` 的实际格式和透明通道，再检查这轮 RGBA 修复的代码范围，把你的实测原文和复核过程写进 `AI_LOG.md`。
+
+复测文件解码为 `960 × 600` 的 RGBA，包含 326,587 个全透明像素和 249,413 个半透明像素。文件沿用了 `.webp` 后缀，实际内容是导出按钮写出的 PNG。我会用原文件作为这次复测的记录。
+
+### 助手
+
+修复覆盖 Notebook 读图、原尺寸导出、项目保存与载入以及变形取样。带透明度的素材以 RGBA 读入。双线性插值先预乘 alpha，取样后还原可见颜色。未覆盖的 RGBA 像素保持全透明。 [run.ipynb](run.ipynb) · [project_io.py](src/project_io.py) · [notebook_ui.py](src/notebook_ui.py) · [sampling.py](src/sampling.py) · [warp.py](src/warp.py)
+
+用户在 Notebook 中打开 `grid.webp`，保存后得到 `result_grid_retest.webp`。复核时用 Pillow 解码原图、首次导出和复测导出，同时检查文件签名、尺寸、通道与 alpha 分布。
+
+| 文件 | 实际格式 | 尺寸 | 通道 | 全透明像素 | 半透明像素 |
+| --- | --- | --- | --- | ---: | ---: |
+| [原图 grid.webp](image/grid.webp) | WebP | 960 × 600 | RGBA | 400,000 | 176,000 |
+| 首次导出 `output/result_grid_test.webp` | PNG | 960 × 600 | RGB | 无 alpha 通道 | 无 alpha 通道 |
+| [复测 result_grid_retest.webp](output/result_grid_retest.webp) | PNG | 960 × 600 | RGBA | 326,587 | 249,413 |
+
+复测导出与原图的 alpha 范围均为 0–232，固定边缘的 `(x=11, y=1)` 仍为 `(171, 217, 230, 61)`。变形后有 227,399 个像素的 alpha 值变化，可见像素的蓝通道仍在 230–231。复测文件的 `.webp` 后缀和实际 PNG 编码有差异，保留用户实测文件原名。
+
+1. 用独立 Python 进程执行 `run.ipynb` 的全部 10 个代码单元。交互入口原图数组形状为 `(600, 960, 4)`，预览为 `(188, 300, 4)`。不移动控制点，点击「导出 PNG」，重新解码后四通道均与原图逐像素一致。
+2. 调用刚性模式下的鼠标回调，将最后一个控制点移动 `(16, -12)` 个预览像素并松手。控制点保留新位置，预览更新并保留四个通道。导出的 `960 × 600` RGBA PNG 包含 326,708 个全透明像素和 249,292 个半透明像素。这组计数对应固定点位复跑。
+3. 保存上述变形为 `.mls.npz`，重置，再载入。载入后的 RGBA 原图、控制点和变形预览均与保存前一致。
+4. 用 `(171, 217, 230, 122)` 的蓝线像素和全透明像素做半像素取样，得到 `(171, 217, 230, 61)`。另将 `test.png` 缩为 `120 × 96` 的 RGB 测试图，移动两个内部控制点。仿射、相似、刚性三种输出分别与当前 Git 版本的取样器和渲染器逐像素一致。
+
+本轮提交范围为 RGBA 修复的五个代码和 Notebook 文件、成功复测的原文件及本日志。首次失败的导出保留在工作区。
+
+### Git 提交状态
+
+当前会话对 `.git` 只有读取权限，`git add` 创建 `.git/index.lock` 时返回 `Permission denied`，本轮提交尚未生成。
+
+在本机 PowerShell 运行以下命令即可提交上述范围。提交成功后从 Git 读取时间、完整 ID 和提交说明，并按现有格式追加到日志。
+
+```powershell
+Set-Location -LiteralPath 'D:\MLS_LAB'
+$mlsRgbaPaths = @('run.ipynb', 'src/notebook_ui.py', 'src/project_io.py',
+    'src/sampling.py', 'src/warp.py', 'output/result_grid_retest.webp', 'AI_LOG.md')
+git add -- $mlsRgbaPaths
+if ($LASTEXITCODE -ne 0) { throw 'Git add failed' }
+git commit -m 'Preserve transparency in MLS image workflows' -- $mlsRgbaPaths
+if ($LASTEXITCODE -ne 0) { throw 'Git commit failed' }
+
+$mlsRgbaCommit = @(git show -s --format='%cI%n%H%n%s' HEAD)
+if ($LASTEXITCODE -ne 0 -or $mlsRgbaCommit.Count -ne 3) { throw 'Could not read commit metadata' }
+$mlsRgbaLogPath = Join-Path (Get-Location) 'AI_LOG.md'
+$mlsRgbaUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$mlsRgbaLogText = [IO.File]::ReadAllText($mlsRgbaLogPath, $mlsRgbaUtf8)
+if (-not $mlsRgbaLogText.Contains("- 完整提交 ID $($mlsRgbaCommit[1])")) {
+    $mlsRgbaCommitRecord = "`n## Git提交`n`n- 提交时间 $($mlsRgbaCommit[0])`n- 完整提交 ID $($mlsRgbaCommit[1])`n- 提交说明 $($mlsRgbaCommit[2])`n"
+    [IO.File]::AppendAllText($mlsRgbaLogPath, $mlsRgbaCommitRecord, $mlsRgbaUtf8)
+}
+```

@@ -22,6 +22,13 @@ class MLSProject:
     initial_p: np.ndarray
 
 
+def read_image(path):
+    """读取 RGB 或 RGBA 图像，保留原有的透明度。"""
+    with Image.open(path) as source:
+        has_alpha = 'A' in source.getbands() or 'transparency' in source.info
+        return source.convert('RGBA' if has_alpha else 'RGB')
+
+
 def write_project(path, project):
     path = Path(path)
     if path.suffix.lower() != '.npz':
@@ -56,8 +63,11 @@ def read_project(path):
         raise ValueError('无法读取 MLS 项目文件，文件缺少字段或已损坏。') from error
 
     image = project.image
-    if image.ndim != 3 or image.shape[2] != 3 or min(image.shape[:2]) < 3 or image.dtype.kind not in 'uif':
-        raise ValueError('项目原图必须是有效的 RGB 图像。')
+    if (
+        image.ndim != 3 or image.shape[2] not in (3, 4)
+        or min(image.shape[:2]) < 3 or image.dtype.kind not in 'uif'
+    ):
+        raise ValueError('项目原图必须是有效的 RGB 或 RGBA 图像。')
     size = project.preview_size
     if len(size) != 2 or any(type(dimension) is not int or dimension < 3 for dimension in size):
         raise ValueError('项目预览尺寸无效。')
@@ -83,6 +93,7 @@ def read_project(path):
 
 
 def write_png(path, image):
+    """将 RGB 或 RGBA 数组写入 PNG，保留透明度。"""
     if image.dtype.kind == 'f':
         image = np.rint(np.clip(image, 0, 1) * 255).astype(np.uint8)
     elif image.dtype != np.uint8:
