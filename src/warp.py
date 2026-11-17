@@ -2,12 +2,38 @@ import operator
 
 import numpy as np
 
-from .mls import MLS, MLS_RIG, MLS_SIMI
+from .mls import MLS, MLS_RIG, MLS_SIMI, _PreparedMLS
 from .sampling import _sample_pixels
+
+try:
+    from . import _grid_native
+except ImportError:
+    _grid_native = None
 
 
 _TRANSFORMS = {'affine': MLS, 'similarity': MLS_SIMI, 'rigid': MLS_RIG}
 _EDGE_TOLERANCE = 1e-8
+_INVERSE_TOLERANCE = 1e-10
+_INVERSE_STEPS = 20
+# 密集网格沿用逐点路径，避免为每个顶点与控制点的组合持有系数。
+_MAX_MLS_CACHE_PAIRS = 500_000
+
+
+class _MLSGridCache:
+    """只保留当前源侧配置，目标控制点变化时复用系数。"""
+
+    def __init__(self):
+        self._prepared = None
+
+    def deform(self, grid, p, q, method, alpha):
+        prepared = self._prepared
+        if prepared is None or not prepared.matches(grid, p, alpha):
+            prepared = _PreparedMLS(grid, p, alpha)
+        warped_grid = prepared.deform(q, method)
+        if not np.isfinite(warped_grid).all():
+            raise ValueError('MLS produced non-finite grid coordinates.')
+        self._prepared = prepared
+        return warped_grid
 
 
 def inverse_cell_coordinates(corners, output_pixels):
@@ -26,12 +52,12 @@ def inverse_cell_coordinates(corners, output_pixels):
     a, b, c, d = corners
     e, f, h = b - a, c - a, a - b - c + d
     coordinates = np.full_like(pixels, 0.5)
-    for _ in range(20):
+    for _ in range(_INVERSE_STEPS):
         s = coordinates[..., 0, None]
         t = coordinates[..., 1, None]
         # 双线性映射 G(s, t) = a + s*e + t*f + s*t*h。
         error = pixels - (a + s * e + t * f + s * t * h)
-        if np.max(np.abs(error)) < 1e-10:
+        if np.max(np.abs(error)) < _INVERSE_TOLERANCE:
             return coordinates
         jacobian = np.stack((e + t * h, f + s * h), axis=-1)
         coordinates += np.linalg.solve(jacobian, error[..., None])[..., 0]
@@ -43,6 +69,23 @@ def _cross(a, b):
 
 
 def _render_grid(image, grid, warped_grid):
+    if _grid_native is not None and image.dtype == np.uint8:
+        output = np.zeros(image.shape, dtype=image.dtype)
+        rendered = _grid_native.render(
+            np.ascontiguousarray(image),
+            np.require(grid, dtype=np.float64, requirements=("C", "A")),
+            np.require(warped_grid, dtype=np.float64, requirements=("C", "A")),
+            output,
+            _EDGE_TOLERANCE,
+            _INVERSE_TOLERANCE,
+            _INVERSE_STEPS,
+        )
+        if rendered:
+            return output
+    return _render_grid_numpy(image, grid, warped_grid)
+
+
+def _render_grid_numpy(image, grid, warped_grid):
     height, width = image.shape[:2]
     output = np.zeros_like(image)
     filled = np.zeros((height, width), dtype=bool)
@@ -108,11 +151,13 @@ def _image_grid(height, width, step):
     return np.stack(np.meshgrid(xs, ys), axis=-1)
 
 
-def _deform_grid(grid, source_points, target_points, transform_type, alpha):
+def _deform_grid(grid, source_points, target_points, transform_type, alpha, *, cache=None):
     if transform_type not in _TRANSFORMS:
         raise ValueError('transform_type must be affine, similarity, or rigid.')
     p = np.asarray(source_points, dtype=float)
     q = np.asarray(target_points, dtype=float)
+    if cache is not None and (grid.size // 2) * (p.size // 2) <= _MAX_MLS_CACHE_PAIRS:
+        return cache.deform(grid, p, q, transform_type, float(alpha))
     transform = _TRANSFORMS[transform_type]
     warped_grid = np.array([
         transform(p, q, xy, alpha) for xy in grid.reshape(-1, 2)
@@ -123,7 +168,8 @@ def _deform_grid(grid, source_points, target_points, transform_type, alpha):
 
 
 def warp_image(
-    image, source_points, target_points, transform_type='affine', alpha=1, grid_step=16
+    image, source_points, target_points, transform_type='affine', alpha=1, grid_step=16, *,
+    _mls_cache=None,
 ):
     """对 RGB 或 RGBA 图像做 MLS 变形，返回相同形状和 dtype 的 NumPy 图像。
 
@@ -146,5 +192,7 @@ def warp_image(
 
     height, width = image.shape[:2]
     grid = _image_grid(height, width, step)
-    warped_grid = _deform_grid(grid, source_points, target_points, transform_type, alpha)
+    warped_grid = _deform_grid(
+        grid, source_points, target_points, transform_type, alpha, cache=_mls_cache,
+    )
     return _render_grid(image, grid, warped_grid)

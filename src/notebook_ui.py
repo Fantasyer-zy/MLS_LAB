@@ -9,7 +9,7 @@ from matplotlib.figure import Figure
 from PIL import Image
 
 from .project_io import MLSProject, read_project, write_png, write_project
-from .warp import _deform_grid, _image_grid, _render_grid, warp_image
+from .warp import _MLSGridCache, _deform_grid, _image_grid, _render_grid, warp_image
 
 
 def _preview_image(image, size):
@@ -67,6 +67,7 @@ class MLSNotebook:
             raise ValueError('alpha and grid_step must be positive.')
         self._grid = _image_grid(height, width, self.grid_step)
         self._frame = _frame_points(self._grid)
+        self._mls_cache = _MLSGridCache()
 
         self.source_points = points.copy()
         self.target_points = points.copy()
@@ -160,6 +161,7 @@ class MLSNotebook:
             result = warp_image(
                 image, np.concatenate((frame, project.p)), np.concatenate((frame, project.q)),
                 transform_type=project.method, alpha=project.alpha, grid_step=project.grid_step,
+                _mls_cache=self._mls_cache,
             )
 
         resized = image.shape[:2] != self.image.shape[:2]
@@ -201,6 +203,7 @@ class MLSNotebook:
             warped_grid = _deform_grid(
                 self._grid, np.concatenate((self._frame, self.source_points)),
                 np.concatenate((self._frame, self.target_points)), self._mode, self.alpha,
+                cache=self._mls_cache,
             )
             # 复用预览的四边形映射，只把采样网格放大到原图坐标。
             scale = (np.array(original.shape[:2][::-1]) - 1) / self._last_pixel
@@ -241,6 +244,7 @@ class MLSNotebook:
                 self.image, np.concatenate((self._frame, points)),
                 np.concatenate((self._frame, targets)),
                 transform_type=mode, alpha=self.alpha, grid_step=self.grid_step,
+                _mls_cache=self._mls_cache,
             )
         except (ValueError, np.linalg.LinAlgError) as error:
             self.status.value = f'变形失败，已保留上一次结果。{error}'

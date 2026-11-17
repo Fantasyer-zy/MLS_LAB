@@ -27,9 +27,7 @@ def _prepare_mls(p, q, v, alpha):
     # 式 (1) 使用距离权重 w_i = 1 / ||p_i - v||^(2*alpha)。
     offset = p - v
     distances = np.hypot(offset[:, 0], offset[:, 1])
-    # 先用最近距离缩放，再归一化。所有权重乘同一个正数，拟合结果相同。
-    weights = (distances.min() / distances) ** (2 * alpha)
-    weights /= weights.sum()
+    weights = _distance_weights(distances, alpha)
 
     # 式 (3) 中的 p* 和 q*，用同一组权重分别求源点和目标点的质心。
     p_star = weights @ p
@@ -40,6 +38,12 @@ def _prepare_mls(p, q, v, alpha):
     q_hat = q - q_star
 
     return None, (weights, p_hat, q_hat, v - p_star, q_star)
+
+
+def _distance_weights(distances, alpha):
+    # 先用最近距离缩放，再归一化。最后一维为控制点，支持批量顶点。
+    weights = (distances.min(axis=-1, keepdims=True) / distances) ** (2 * alpha)
+    return weights / weights.sum(axis=-1, keepdims=True)
 
 
 def MLS(p, q, v, alpha):
@@ -67,15 +71,18 @@ def MLS(p, q, v, alpha):
     return v_hat @ M + q_star
 
 
+def _similarity_coefficients(weights, p_hat, v_hat):
+    # 式 (7) 的负垂直向量。若 u = (x, y)，则 -u_perp = (y, -x)。
+    negative_p_perp = np.stack((p_hat[..., 1], -p_hat[..., 0]), axis=-1)
+    negative_v_perp = np.stack((v_hat[..., 1], -v_hat[..., 0]), axis=-1)
+    p_basis = np.stack((p_hat, negative_p_perp), axis=-2)
+    v_basis = np.stack((v_hat, negative_v_perp), axis=-1)[..., None, :, :]
+    return weights[..., None, None] * (p_basis @ v_basis)
+
+
 def _weighted_similarity_offset(weights, p_hat, q_hat, v_hat):
     """计算相似和刚性 MLS 共用的向量 sum(q_hat_i @ A_i)。"""
-    # 式 (7) 的负垂直向量。若 u = (x, y)，则 -u_perp = (y, -x)。
-    negative_p_perp = np.column_stack((p_hat[:, 1], -p_hat[:, 0]))
-    negative_v_perp = np.array([v_hat[1], -v_hat[0]])
-    p_basis = np.stack((p_hat, negative_p_perp), axis=1)
-    v_basis = np.stack((v_hat, negative_v_perp))
-    A_i = weights[:, None, None] * (p_basis @ v_basis.T)
-
+    A_i = _similarity_coefficients(weights, p_hat, v_hat)
     # 每个 q_hat_i 是行向量，右乘对应的 2×2 矩阵 A_i。
     contributions = q_hat[:, None, :] @ A_i
     return contributions.sum(axis=0)[0]
@@ -140,3 +147,105 @@ def MLS_RIG(p, q, v, alpha):
     # 式 (8) 中 ||v - p*|| / ||f_tilde_r(v)|| = 1 / mu_r。
     f_tilde_r = _weighted_similarity_offset(weights, p_hat, q_hat, v_hat)
     return f_tilde_r / mu_r + q_star
+
+
+class _PreparedMLS:
+    """固定源控制点、查询网格和距离权重指数时可复用的系数。"""
+
+    def __init__(self, grid, p, alpha):
+        if p.ndim != 2 or p.shape[1] != 2 or len(p) == 0:
+            raise ValueError('p and q must have the same nonempty shape (N, 2).')
+        if not (np.isfinite(p).all() and np.isfinite(grid).all()):
+            raise ValueError('All coordinates must be finite.')
+        if not np.isfinite(alpha) or alpha <= 0:
+            raise ValueError('alpha must be finite and positive.')
+        self.grid, self.p, self.alpha = grid.copy(), p.copy(), alpha
+        vertices = self.grid.reshape(-1, 2)
+        offsets = p - vertices[:, None, :]
+        hits = np.all(offsets == 0, axis=-1)
+        self._hit_vertices = np.flatnonzero(hits.any(axis=1))
+        first_hit = hits.argmax(axis=1)
+        self._hit_controls = first_hit[self._hit_vertices]
+        hit_vertices, hit_controls = np.nonzero(hits)
+        additional = hit_controls != first_hit[hit_vertices]
+        self._coincident = (first_hit[hit_vertices[additional]], hit_controls[additional])
+        self._other_vertices = np.flatnonzero(~hits.any(axis=1))
+        offsets = offsets[self._other_vertices]
+        distances = np.hypot(offsets[..., 0], offsets[..., 1])
+        self._weights = _distance_weights(distances, alpha)
+        p_star = self._weights @ p
+        self._p_hat = p - p_star[:, None, :]
+        self._v_hat = vertices[self._other_vertices] - p_star
+        self._weighted_p = self._weights[..., None] * self._p_hat
+        self._weighted_perp = np.stack((-self._weighted_p[..., 1], self._weighted_p[..., 0]), axis=-1)
+        self._active = self._weights > 0
+        self._rows = np.arange(len(self._other_vertices))
+        self._first_active = self._active.argmax(axis=1)
+        self._distinct_source = self._has_distinct_points(self._p_hat)
+        self._affine = None
+        self._similarity = None
+        self._mu_s = None
+
+    def matches(self, grid, p, alpha):
+        return self.alpha == alpha and np.array_equal(self.p, p) and np.array_equal(self.grid, grid)
+
+    def _has_distinct_points(self, points):
+        first = points[self._rows, self._first_active]
+        return np.any(self._active & np.any(points != first[:, None, :], axis=-1), axis=-1)
+
+    def _affine_offset(self, q_hat):
+        if self._affine is None:
+            # 式 (5) 先求 (v-p*) S⁻¹，再吸收每个控制点的 w_i p̂_i。
+            cov = self._p_hat.swapaxes(-1, -2) @ self._weighted_p
+            if np.any(np.linalg.matrix_rank(cov) < 2):
+                raise ValueError('Affine MLS requires at least three non-collinear source points.')
+            directions = np.linalg.solve(cov.swapaxes(-1, -2), self._v_hat[..., None])
+            self._affine = (self._weighted_p @ directions)[..., 0]
+        return (self._affine[:, None, :] @ q_hat)[:, 0, :]
+
+    def _similarity_offset(self, q_hat, method):
+        if self._similarity is None:
+            self._similarity = _similarity_coefficients(self._weights, self._p_hat, self._v_hat)
+        offset = np.einsum('vni,vnij->vj', q_hat, self._similarity)
+        if method == 'similarity':
+            if self._mu_s is None:
+                mu_s = np.sum(self._p_hat * self._weighted_p, axis=(1, 2))
+                if np.any(~np.isfinite(mu_s) | (mu_s <= 0) | ~self._distinct_source):
+                    raise ValueError('Similarity MLS requires at least two distinct source points.')
+                self._mu_s = mu_s
+            return offset / self._mu_s[:, None]
+
+        # 式 (8) 的旋转归一化依赖目标控制点。质心处的位移恒为零。
+        at_centroid = ~np.any(self._v_hat, axis=-1)
+        dot = self._weighted_p * q_hat
+        cross = self._weighted_perp * q_hat
+        mu_r = np.hypot(dot.sum(axis=(1, 2)), cross.sum(axis=(1, 2)))
+        term_scale = np.abs(dot).sum(axis=(1, 2)) + np.abs(cross).sum(axis=(1, 2))
+        roundoff = np.finfo(np.float64).eps * len(self.p) * term_scale
+        invalid = (
+            ~np.isfinite(mu_r) | (mu_r <= roundoff)
+            | ~self._distinct_source | ~self._has_distinct_points(q_hat)
+        )
+        if np.any(invalid & ~at_centroid):
+            raise ValueError('Rigid MLS requires control points that determine a rotation.')
+        return np.divide(offset, mu_r[:, None], out=np.zeros_like(offset), where=~at_centroid[:, None])
+
+    def deform(self, q, method):
+        if q.shape != self.p.shape:
+            raise ValueError('p and q must have the same nonempty shape (N, 2).')
+        if not np.isfinite(q).all():
+            raise ValueError('All coordinates must be finite.')
+        first, additional = self._coincident
+        if not np.array_equal(q[first], q[additional]):
+            raise ValueError('The queried control point has conflicting targets.')
+        result = np.empty((self.grid.size // 2, 2), dtype=float)
+        result[self._hit_vertices] = q[self._hit_controls]
+        if len(self._other_vertices):
+            q_star = self._weights @ q
+            q_hat = q - q_star[:, None, :]
+            offset = (
+                self._affine_offset(q_hat) if method == 'affine'
+                else self._similarity_offset(q_hat, method)
+            )
+            result[self._other_vertices] = q_star + offset
+        return result.reshape(self.grid.shape)

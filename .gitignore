@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .venv/
+/build/
+/src/_grid_native*.pyd
+/src/_grid_native*.so
