@@ -6,21 +6,9 @@ import numpy as np
 from ipympl.backend_nbagg import Canvas, FigureManager
 from matplotlib.backend_bases import MouseButton
 from matplotlib.figure import Figure
-from PIL import Image
 
-from .project_io import MLSProject, read_project, write_png, write_project
-from .warp import _MLSGridCache, _deform_grid, _image_grid, _render_grid, warp_image
-
-
-def _preview_image(image, size):
-    if image.shape[:2][::-1] == size:
-        return image
-    preview = Image.fromarray(image).resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
-    return np.asarray(preview)
-
-
-def _frame_points(grid):
-    return np.concatenate((grid[0], grid[-1], grid[1:-1, 0], grid[1:-1, -1]))
+from .project_io import MLSProject, _preview_image, read_project, write_png, write_project
+from .warp import _MLSGridCache, _deform_grid, _frame_points, _image_grid, _render_grid, warp_image
 
 
 def _make_canvas(image):

@@ -146,9 +146,10 @@ static enum RenderStatus render(
     double edge_tolerance, double tolerance, int steps
 )
 {
-    Py_ssize_t height = image->shape[0], width = image->shape[1], channels = image->shape[2];
+    Py_ssize_t input_height = image->shape[0], input_width = image->shape[1];
+    Py_ssize_t height = output->shape[0], width = output->shape[1], channels = image->shape[2];
     Py_ssize_t rows = grid->shape[0], cols = grid->shape[1];
-    size_t pixels = (size_t)(image->len / channels);
+    size_t pixels = (size_t)(output->len / channels);
     size_t capacity = pixels < 256 ? pixels : 256;
     unsigned char *filled = calloc(pixels, sizeof(*filled));
     Candidate *candidates = malloc(capacity * sizeof(*candidates));
@@ -229,7 +230,7 @@ static enum RenderStatus render(
                 double source_x = start.x + fmin(fmax(pixel->s, 0), 1) * span.x;
                 double source_y = start.y + fmin(fmax(pixel->t, 0), 1) * span.y;
                 if (!sample(image->buf, (unsigned char *)output->buf + index * channels,
-                            width, height, channels, source_x, source_y)) {
+                            input_width, input_height, channels, source_x, source_y)) {
                     status = USE_NUMPY;
                     goto done;
                 }
@@ -271,10 +272,11 @@ static PyObject *render_image(PyObject *self, PyObject *args)
             goto release;
         }
     }
-    const Py_buffer *image = &buffers[0], *grid = &buffers[1];
+    const Py_buffer *image = &buffers[0], *grid = &buffers[1], *output = &buffers[3];
     if (image->shape[0] < 1 || image->shape[1] < 1 ||
+        output->shape[0] < 1 || output->shape[1] < 1 || output->shape[2] != image->shape[2] ||
         (image->shape[2] != 3 && image->shape[2] != 4) || grid->shape[2] != 2 ||
-        !matching_shape(image, &buffers[3]) || !matching_shape(grid, &buffers[2])) {
+        !matching_shape(grid, &buffers[2])) {
         PyErr_SetString(PyExc_ValueError, "Unexpected native grid renderer array shape.");
         goto release;
     }
@@ -306,5 +308,10 @@ static struct PyModuleDef module = {
 
 PyMODINIT_FUNC PyInit__grid_native(void)
 {
-    return PyModule_Create(&module);
+    PyObject *result = PyModule_Create(&module);
+    if (result != NULL && PyModule_AddIntConstant(result, "supports_output_shape", 1) < 0) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    return result;
 }

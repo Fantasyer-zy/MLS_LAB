@@ -149,6 +149,74 @@ def MLS_RIG(p, q, v, alpha):
     return f_tilde_r / mu_r + q_star
 
 
+class _PreparedRigidDrag:
+    """刚性 MLS 的专用缓存，源控制点的最后一项可移动，其余均固定。"""
+
+    def __init__(self, grid, source, alpha):
+        self._grid = grid
+        self._source = np.asarray(source, dtype=np.float64)
+        self._alpha = alpha
+        vertices = grid.reshape(-1, 2)
+        self._moving = np.all(vertices == self._source[-1], axis=-1)
+        fixed = set(map(tuple, self._source[:-1]))
+        self._free = np.array([
+            i for i, vertex in enumerate(vertices)
+            if not self._moving[i] and tuple(vertex) not in fixed
+        ], dtype=np.intp)
+        count = len(self._free)
+        self._centroid = np.empty((count, 2))
+        self._moving_weight = np.empty(count)
+        self._covariance = np.empty((count, 2))
+        self._energy = np.empty(count)
+
+        # 顶点与控制点的成对数组仅在块内使用，不进入缓存。
+        block_size = max(1, 65_536 // len(source))
+        for start in range(0, count, block_size):
+            block = slice(start, start + block_size)
+            queries = vertices[self._free[block]]
+            offset = self._source - queries[:, None, :]
+            weights = _distance_weights(np.hypot(offset[..., 0], offset[..., 1]), alpha)
+            centroid = weights @ self._source
+            centered = self._source - centroid[:, None, :]
+            self._centroid[block] = centroid
+            self._moving_weight[block] = weights[:, -1]
+            self._covariance[block] = weights[:, -1, None] * centered[:, -1, :]
+            self._energy[block] = np.einsum('vn,vni,vni->v', weights, centered, centered)
+
+    def deform(self, point):
+        point = np.asarray(point, dtype=np.float64)
+        if point.shape != (2,) or not np.isfinite(point).all():
+            raise ValueError('The moving control must have two finite coordinates.')
+        displacement = point - self._source[-1]
+        vertices = self._grid.reshape(-1, 2)
+        result = vertices.astype(np.float64, copy=True)
+        result[self._moving] = point
+
+        # 只有一个目标点移动。q* 随 w_m Δq 平移，旋转的两个内积
+        # 则是源方差 E 加上移动点贡献的点积，以及该点贡献的叉积。
+        dot = self._energy + self._covariance @ displacement
+        cross = self._covariance[:, 0] * displacement[1] - self._covariance[:, 1] * displacement[0]
+        norm = np.hypot(dot, cross)
+        # 用 Cauchy-Schwarz 估计原公式绝对项和的上界。接近相消时，
+        # 对该顶点沿用原求解，保留其退化判定。
+        bound = 2 * self._energy + np.sqrt(self._energy) * np.hypot(*displacement)
+        roundoff = np.finfo(np.float64).eps * len(self._source) * bound
+        stable = np.isfinite(norm) & (norm > roundoff)
+        indices = self._free[stable]
+        angle_cos = dot[stable] / norm[stable]
+        angle_sin = cross[stable] / norm[stable]
+        centroid = self._centroid[stable]
+        x, y = (vertices[indices] - centroid).T
+        rotated = np.column_stack((angle_cos * x - angle_sin * y, angle_sin * x + angle_cos * y))
+        result[indices] = rotated + (centroid + self._moving_weight[stable, None] * displacement)
+        if not np.all(stable):
+            target = self._source.copy()
+            target[-1] = point
+            indices = self._free[~stable]
+            result[indices] = [MLS_RIG(self._source, target, vertices[i], self._alpha) for i in indices]
+        return result.reshape(self._grid.shape)
+
+
 class _PreparedMLS:
     """固定源控制点、查询网格和距离权重指数时可复用的系数。"""
 

@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -23,11 +24,24 @@ def overlapping_cells(shoulder, transparent_first=False):
 
 @unittest.skipIf(warp._grid_native is None, "Build the native extension to test it")
 class NativeGridRendererTests(unittest.TestCase):
-    def render_native(self, image, grid, warped):
+    def render_native(self, image, grid, warped, *, output_shape=None):
         with patch.object(warp, "_render_grid_numpy", side_effect=AssertionError("Unexpected fallback")):
-            result = warp._render_grid(image, grid, warped)
-        np.testing.assert_array_equal(result, warp._render_grid_numpy(image, grid, warped))
+            result = warp._render_grid(image, grid, warped, output_shape=output_shape)
+        np.testing.assert_array_equal(
+            result, warp._render_grid_numpy(image, grid, warped, output_shape=output_shape),
+        )
         return result
+
+    @unittest.skipUnless(getattr(warp._grid_native, "supports_output_shape", False), "Rebuild the extension")
+    def test_input_and_output_coordinates_are_separate(self):
+        y, x = np.indices((3, 7))
+        image = np.stack((10 * x, 40 * y, 10 * (x + y)), axis=-1).astype(np.uint8)
+        grid = warp._image_grid(3, 7, 6)
+        result = self.render_native(image, grid, grid * [4 / 6, 0.5], output_shape=(2, 5))
+        np.testing.assert_array_equal(result[1], [[0, 80, 20], [15, 80, 35], [30, 80, 50],
+                                                  [45, 80, 65], [60, 80, 80]])
+        enlarged = self.render_native(image, grid, grid * 2, output_shape=(5, 13))
+        np.testing.assert_array_equal(enlarged[::2, ::2], image)
 
     def test_unconverged_cell_leaves_all_candidates_unwritten(self):
         image, grid, warped = overlapping_cells(1000 - 1e-8)
@@ -75,6 +89,15 @@ class NativeGridRendererTests(unittest.TestCase):
 
 
 class GridRendererFallbackTests(unittest.TestCase):
+    def test_old_extension_falls_back_for_a_different_output_shape(self):
+        image = np.array([[[0, 0, 0, 0], [240, 0, 0, 0],
+                           [0, 0, 200, 128], [0, 0, 200, 255]]] * 2, dtype=np.uint8)
+        grid = warp._image_grid(2, 4, 3)
+        with patch.object(warp, "_grid_native", SimpleNamespace()):
+            result = warp._render_grid(image, grid, grid * [2 / 3, 1], output_shape=(2, 3))
+        np.testing.assert_array_equal(result[:, 1], [[0, 0, 200, 64]] * 2)
+        np.testing.assert_array_equal(result[:, 2], [[0, 0, 200, 255]] * 2)
+
     def test_float_images_use_numpy(self):
         image = np.arange(36, dtype=np.float32).reshape(3, 3, 4) / 36
         grid = warp._image_grid(3, 3, 2)

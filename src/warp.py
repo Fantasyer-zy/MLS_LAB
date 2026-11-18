@@ -68,9 +68,16 @@ def _cross(a, b):
     return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
 
 
-def _render_grid(image, grid, warped_grid):
-    if _grid_native is not None and image.dtype == np.uint8:
-        output = np.zeros(image.shape, dtype=image.dtype)
+def _render_grid(image, grid, warped_grid, *, output_shape=None):
+    """源网格使用输入像素坐标，目标网格使用输出像素坐标。"""
+    shape = image.shape[:2] if output_shape is None else tuple(map(operator.index, output_shape))
+    if len(shape) != 2 or min(shape) <= 0:
+        raise ValueError('output_shape must contain positive (height, width) dimensions.')
+    if (
+        _grid_native is not None and image.dtype == np.uint8
+        and (shape == image.shape[:2] or getattr(_grid_native, 'supports_output_shape', False))
+    ):
+        output = np.zeros((*shape, image.shape[2]), dtype=image.dtype)
         rendered = _grid_native.render(
             np.ascontiguousarray(image),
             np.require(grid, dtype=np.float64, requirements=("C", "A")),
@@ -82,12 +89,12 @@ def _render_grid(image, grid, warped_grid):
         )
         if rendered:
             return output
-    return _render_grid_numpy(image, grid, warped_grid)
+    return _render_grid_numpy(image, grid, warped_grid, output_shape=shape)
 
 
-def _render_grid_numpy(image, grid, warped_grid):
-    height, width = image.shape[:2]
-    output = np.zeros_like(image)
+def _render_grid_numpy(image, grid, warped_grid, *, output_shape=None):
+    height, width = image.shape[:2] if output_shape is None else output_shape
+    output = np.zeros((height, width, image.shape[2]), dtype=image.dtype)
     filled = np.zeros((height, width), dtype=bool)
     integer_pixels = image.dtype.kind in 'ui'
     has_alpha = image.shape[2] == 4
@@ -149,6 +156,10 @@ def _image_grid(height, width, step):
     xs = np.append(np.arange(0, width - 1, step), width - 1)
     ys = np.append(np.arange(0, height - 1, step), height - 1)
     return np.stack(np.meshgrid(xs, ys), axis=-1)
+
+
+def _frame_points(grid):
+    return np.concatenate((grid[0], grid[-1], grid[1:-1, 0], grid[1:-1, -1]))
 
 
 def _deform_grid(grid, source_points, target_points, transform_type, alpha, *, cache=None):

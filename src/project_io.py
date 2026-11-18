@@ -29,6 +29,13 @@ def read_image(path):
         return source.convert('RGBA' if has_alpha else 'RGB')
 
 
+def _preview_image(image, size):
+    if image.shape[:2][::-1] == size:
+        return image
+    preview = Image.fromarray(image).resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+    return np.asarray(preview)
+
+
 def write_project(path, project):
     path = Path(path)
     if path.suffix.lower() != '.npz':
