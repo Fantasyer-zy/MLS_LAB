@@ -1952,3 +1952,150 @@ if (-not $mlsQtLog.Contains("- 完整提交 ID $($mlsQtCommit[1])")) {
 }
 git --no-optional-locks status --short --branch
 ```
+
+## Git提交
+
+- 提交时间 2026-11-18T14:23:39+08:00
+- 完整提交 ID 7fdf9fea7e2ebdd9612b8579a88172edcc5bc32a
+- 提交说明 Add Qt MLS mesh previews with compact rigid caching
+
+## 2026-11-18 Qt 快速松手后先显示最终点位的预览
+
+### 用户
+
+接下来再处理一下快速拖动松手后的停顿，目前低分辨率的结果一旦在松手后返回就会被丢掉，所以有时候明明已经算出了最终位置的预览，画面还是要等高清结果才更新，导致实际上的交互拖动体验并不好，视觉呈现上也并不好
+
+### 助手（进度）
+
+我会检查松手时的帧调度，让最终点位的低分辨率帧可以先显示，等高清帧就绪后再替换。随后会模拟快速拖动、立即松手和连续拖动，检查画面是否会跳回旧位置。
+
+已把松手位置纳入预览队列。正在计算且点位吻合的预览会直接复用，高清帧到达后也不会被迟到的预览覆盖。我会用离屏 Qt 鼠标事件测一下松手到画布刷新的时间。
+
+### 助手
+
+松手时记录最终点位，同时提交原尺寸渲染。如果最终点位已经显示，直接保留当前帧；如果该点位的预览正在计算，复用该预览并清除队列里已过期的点位；否则提交最终点位的预览。松手后，当前手势且匹配最终点位的预览可以先更新图像、网格和控制点，并继续显示正在生成原尺寸结果的状态。原尺寸帧一旦应用，后到的预览不会覆盖它。下一次拖动沿用手势编号过滤旧结果。 [Qt 调度](src/qt_ui.py)
+
+离屏 Qt 向真实窗口发送鼠标移动并立即释放，使用同组起终点比较修改前后的 `Paint` 事件。新旧路径分别交错测量 5 次，每次创建新窗口并使用原生网格扩展。下表为松手至画布开始绘制对应帧的中位数，单位为毫秒，计时包含后台计算和 Qt 事件调度。
+
+| 图像 | 旧版首次绘制，原尺寸 | 新版先绘制预览 | 新版绘制原尺寸 |
+| --- | ---: | ---: | ---: |
+| `test.png` | 107.6 | 16.4 | 106.8 |
+| `grid.webp` | 182.1 | 20.1 | 167.0 |
+
+两张图的预览和原尺寸帧在同一画布坐标绘制控制点，`grid.webp` 保留 Alpha 通道。另模拟最后一次移动事件与松手位置不同，木偶图和透明网格图分别在 28.8 ms、49.5 ms 绘制最终位置的预览。自动回归覆盖复用正在计算的预览、过滤旧位置、高清先到、当前画布已显示最终预览，以及新手势拒绝旧手势的两种分辨率结果。16 项测试全部通过。 [Qt 回归测试](tests/test_qt_release_preview.py)
+
+## 2026-11-18 Qt 编辑器文件操作、变换切换与固定点
+
+### 用户
+
+接下来先考虑完善qt窗口，加上基本的交互按钮和接口，比如open,save,export，三种变换的切换，点击左边图添加固定点，可以对照一下以下的规划，另外可以考虑优化一下视觉呈现，当前的窗口有点怪。
+
+### 助手（进度）
+
+我会先核对现有的项目保存格式、三种 MLS 入口和 Qt 拖动流程，再把打开、保存、导出、变换切换和左图加固定点接进窗口。布局也会一起调整，让常用操作和当前状态更容易看清。
+
+这条消息里没有附上规划正文，我先按列出的功能实现。Qt 会复用现有 `.npz` 项目读写和 RGB/RGBA 导出。左图新增的固定点会同时参与三种变换，刚性模式继续使用上一轮的紧凑缓存。
+
+窗口现在有文件工具栏、三种变换和网格开关。左图新增的固定点会同时落在粗、细两套网格的顶点上。接下来我会实测三种模式、保存后重开，以及导出的 PNG 是否保留透明度且不含网格。
+
+### 助手
+
+Qt 编辑器增加打开图像或项目、保存 `.npz` 和导出原尺寸 PNG，快捷键分别为 `Ctrl+O`、`Ctrl+S`、`Ctrl+E`。项目保存原图、`p`、`q`、锁定状态、方法、`alpha`、细网格步长及初始点。导出使用已完成的当前原尺寸渲染帧，网格和控制点在画布单独绘制，PNG 只写图像像素并保留 RGB/RGBA 通道。Qt 项目沿用四角固定、一个可拖动点和若干原位固定点的模型。
+
+切换刚性、相似或仿射会按当前松手位置重新计算。左图点击添加的固定点按原图像素落位，源点和目标点相同，并被插入粗细网格的行列，使两套网格都精确经过控制点。后台渲染请求携带各自的图像、控制点、网格和方法配置，按版本过滤过期结果。刚性使用单点紧凑缓存，相似和仿射复用通用 MLS 缓存。快速松手时仍允许最终点位的粗网格帧先显示。
+
+界面整理为顶部文件操作区、等宽画布和状态区。两侧可切换网格显示，固定点为青色方块，可拖动点为橙色圆点，透明背景显示棋盘格。使用 Windows 原生 Qt 平台截图核对了中文字体、工具栏、画布布局及标记。 [Qt 实现](src/qt_ui.py) · [启动说明](README.md)
+
+用木偶 `test.png` 和透明 `grid.webp` 模拟点击打开、左图加点、右图拖动和松手、三种方式切换、保存、重新打开、网格开关及 PNG 导出。两张图的三种最终网格均与对应 MLS 核心结果一致，新固定点准确留在原位；重新打开项目后，方法、控制点、锁定状态和原图均恢复，前后导出的 PNG 逐像素一致。导出尺寸为 `1122 × 1402`（RGB）和 `960 × 600`（RGBA）。17 项回归测试通过，包含渲染尚未完成时切换变换并拒绝旧帧的用例。
+
+## 2026-11-18 本地测试目录和测试说明要求
+
+### 用户
+
+有一个问题，检查代码的时候发现你私自新建了一个test文件夹，我看代码是在测试qt和拖动的，给你提出一下要求：test部分不要污染仓库，请补充到gitignore，如果以后新建test，请说明test的具体测试方式以及测试的条目
+
+### 助手（进度）
+
+我先核对 `tests/` 里哪些文件已经被 Git 跟踪，再补上忽略规则。以后新增测试时，我会说明覆盖条目、运行命令和验证结果。
+
+### 助手
+
+在 `.gitignore` 加入 `/tests/`，并在 `AGENTS.md` 写明新增测试的记录要求。`git check-ignore` 确认规则覆盖现有的未跟踪 Qt 测试脚本和将来的测试文件。`test_grid_renderer.py`、`test_mls_rigid_drag.py` 已被 Git 跟踪，执行 `git rm --cached -- tests/test_grid_renderer.py tests/test_mls_rigid_drag.py` 时 `.git/index.lock` 创建被拒绝。两份旧测试仍在索引中，所有本地文件保留。
+
+Qt 拖动测试使用 PyQt5 离屏窗口和 NumPy 生成的 `220 × 260` RGB 图，通过手动返回各帧控制后台完成顺序。运行 `python -B -m unittest discover -s tests -p 'test_qt_release_preview.py' -v`，6 项均通过。
+
+1. 松手时复用正在计算的最终位置预览，随后切到原尺寸帧。
+2. 松手位置与先前移动位置不同时，过滤旧点位并显示最终点位。
+3. 原尺寸帧先到时，过滤迟到的预览。
+4. 预览已经显示最终点位时，只请求原尺寸帧。
+5. 开始新一轮拖动时，过滤上一轮的两种分辨率结果。
+6. 切换变换方式时，保留松手点位并过滤旧方法的结果。
+
+## 2026-11-18 汇总 Qt 编辑器和本地测试规则
+
+### 用户
+
+将这几轮改动git并写进AI_LOG
+
+### 助手（进度）
+
+我会核对这几轮的改动和暂存区，把本地测试与 Notebook 运行输出排除在提交范围外，再把实际的 Git 提交信息追加到 `AI_LOG.md`。
+
+17 项本地回归已通过。`git add` 和取消跟踪旧测试都卡在 `.git/index.lock` 的权限错误，当前没有生成提交。我会把核对过的文件范围和可直接运行的 PowerShell 命令写进日志。
+
+### 助手
+
+当前提交范围包括快速松手后显示最终点位预览、Qt 编辑器的打开与保存项目和导出、三种变换切换、点击左图添加固定点、当前英文浅色界面与项目读写提示、README 和新增测试的记录规则。`.gitignore` 排除 `tests/`，两份旧测试计划通过 `git rm --cached` 取消跟踪并保留本地文件。`run.ipynb` 的差异仅为本地执行计数和组件输出 ID，留在工作区。
+
+在当前工作树执行 `python -B -m unittest discover -s tests -v` 复跑现有测试，17 项全部通过，覆盖原生与 NumPy 网格渲染、刚性 MLS 缓存以及 Qt 新旧帧调度。`python -B -m src.qt_ui --help` 和 `git diff --check` 通过。未新增测试。
+
+`git add` 与 `git rm --cached` 均因无法创建 `.git/index.lock` 返回 `Permission denied`。暂存区仍为空，HEAD 仍为 `7fdf9fea7e2ebdd9612b8579a88172edcc5bc32a`，本轮没有新提交。
+
+在本机 PowerShell 运行以下命令可提交上述改动，并将 Git 返回的提交时间、完整提交 ID 和提交说明追加到本日志。
+
+```powershell
+Set-Location -LiteralPath 'D:\MLS_LAB'
+$mlsEditorFiles = @('.gitignore', 'AGENTS.md', 'README.md', 'src/project_io.py', 'src/qt_ui.py')
+$mlsEditorTests = @('tests/test_grid_renderer.py', 'tests/test_mls_rigid_drag.py')
+$mlsEditorScope = $mlsEditorFiles + $mlsEditorTests
+$mlsEditorAllowed = $mlsEditorScope + 'AI_LOG.md'
+$mlsEditorMessage = 'Expand Qt MLS editor controls and keep tests local'
+
+$mlsEditorStaged = @(git diff --cached --name-only)
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the Git index' }
+if (@($mlsEditorStaged | Where-Object { $_ -notin $mlsEditorAllowed }).Count -gt 0) {
+    throw 'The index contains staged changes outside this commit'
+}
+
+$mlsEditorPending = @(git status --porcelain -- $mlsEditorScope)
+if ($LASTEXITCODE -ne 0) { throw 'Git status failed' }
+if ($mlsEditorPending.Count -gt 0) {
+    $mlsEditorAdd = $mlsEditorFiles + 'AI_LOG.md'
+    git add -- $mlsEditorAdd
+    if ($LASTEXITCODE -ne 0) { throw 'Git add failed' }
+    git rm --cached --ignore-unmatch -- $mlsEditorTests
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop tracking the local tests' }
+    git diff --cached --check
+    if ($LASTEXITCODE -ne 0) { throw 'Git diff check failed' }
+    git commit -m $mlsEditorMessage
+    if ($LASTEXITCODE -ne 0) { throw 'Git commit failed' }
+}
+
+$mlsEditorCommit = @(git show -s --format='%cI%n%H%n%s' HEAD)
+if ($LASTEXITCODE -ne 0 -or $mlsEditorCommit.Count -ne 3 -or $mlsEditorCommit[2] -ne $mlsEditorMessage) {
+    throw 'Could not verify the Qt editor commit'
+}
+$mlsEditorLogPath = Join-Path (Get-Location) 'AI_LOG.md'
+$mlsEditorUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$mlsEditorLog = [IO.File]::ReadAllText($mlsEditorLogPath, $mlsEditorUtf8)
+if (-not $mlsEditorLog.Contains("- 完整提交 ID $($mlsEditorCommit[1])")) {
+    $mlsEditorNewline = [string][char]10
+    if ($mlsEditorLog.EndsWith(([string][char]13 + [char]10))) {
+        $mlsEditorNewline = [string][char]13 + [char]10
+    }
+    $mlsEditorRecord = @('', '## Git提交', '', "- 提交时间 $($mlsEditorCommit[0])",
+        "- 完整提交 ID $($mlsEditorCommit[1])", "- 提交说明 $($mlsEditorCommit[2])", '') -join $mlsEditorNewline
+    [IO.File]::AppendAllText($mlsEditorLogPath, $mlsEditorRecord, $mlsEditorUtf8)
+}
+git --no-optional-locks status --short --branch
+```

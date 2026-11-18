@@ -3,5 +3,6 @@ __pycache__/
 .ipynb_checkpoints/
 .venv/
 /build/
+/tests/
 /src/_grid_native*.pyd
 /src/_grid_native*.so

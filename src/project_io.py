@@ -39,7 +39,7 @@ def _preview_image(image, size):
 def write_project(path, project):
     path = Path(path)
     if path.suffix.lower() != '.npz':
-        raise ValueError('项目文件名请以 .npz 结尾。')
+        raise ValueError('Project file names must end in .npz.')
     stream = NamedTemporaryFile(mode='wb', dir=path.parent, suffix='.tmp', delete=False)
     temporary = Path(stream.name)
     try:
@@ -54,7 +54,7 @@ def read_project(path):
     try:
         with np.load(path, allow_pickle=False) as archive:
             if archive['version'].item() != 1:
-                raise ValueError('不支持的 MLS 项目版本。')
+                raise ValueError('Unsupported MLS project version.')
             project = MLSProject(
                 image=archive['image'],
                 preview_size=tuple(archive['preview_size'].tolist()),
@@ -67,23 +67,23 @@ def read_project(path):
                 initial_p=np.asarray(archive['initial_p'], dtype=float),
             )
     except (KeyError, TypeError, EOFError, BadZipFile) as error:
-        raise ValueError('无法读取 MLS 项目文件，文件缺少字段或已损坏。') from error
+        raise ValueError('The MLS project is missing required fields or is damaged.') from error
 
     image = project.image
     if (
         image.ndim != 3 or image.shape[2] not in (3, 4)
         or min(image.shape[:2]) < 3 or image.dtype.kind not in 'uif'
     ):
-        raise ValueError('项目原图必须是有效的 RGB 或 RGBA 图像。')
+        raise ValueError('The project must contain a valid RGB or RGBA source image.')
     size = project.preview_size
     if len(size) != 2 or any(type(dimension) is not int or dimension < 3 for dimension in size):
-        raise ValueError('项目预览尺寸无效。')
+        raise ValueError('The project has invalid preview dimensions.')
     if project.method not in ('affine', 'similarity', 'rigid'):
-        raise ValueError('项目变形方法无效。')
+        raise ValueError('The project has an invalid MLS method.')
     if not np.isfinite(project.alpha) or project.alpha <= 0:
-        raise ValueError('项目 alpha 必须为正数。')
+        raise ValueError('The project alpha must be finite and positive.')
     if type(project.grid_step) is not int or project.grid_step <= 0:
-        raise ValueError('项目网格步长必须为正整数。')
+        raise ValueError('The project grid spacing must be a positive integer.')
 
     last_pixel = np.array(size) - 1
     for points in (project.p, project.initial_p):
@@ -91,11 +91,11 @@ def read_project(path):
             points.ndim != 2 or points.shape[1] != 2 or len(points) == 0
             or not np.all((points > 0) & (points < last_pixel))
         ):
-            raise ValueError('项目源坐标必须位于预览图内部。')
+            raise ValueError('Source control points must lie inside the preview.')
     if project.q.shape != project.p.shape or not np.all((project.q >= 0) & (project.q <= last_pixel)):
-        raise ValueError('项目目标坐标无效。')
+        raise ValueError('The project has invalid target control points.')
     if project.locked.shape != (len(project.p),) or project.locked.dtype != np.bool_:
-        raise ValueError('项目锁定状态无效。')
+        raise ValueError('The project must store one boolean lock flag per control point.')
     return project
 
 

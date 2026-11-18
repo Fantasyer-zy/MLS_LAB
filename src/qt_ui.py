@@ -1,20 +1,25 @@
-"""Qt 刚性 MLS 双栏拖动演示。"""
+"""Qt MLS 图像变形编辑器。"""
 
 import argparse
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 import numpy as np
 from PyQt5.QtCore import QObject, QPointF, QRectF, QThread, Qt, pyqtSignal, pyqtSlot
-from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PyQt5.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt5.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from .mls import _PreparedRigidDrag
-from .project_io import read_image
-from .warp import _image_grid, _render_grid
+from .project_io import MLSProject, read_image, read_project, write_png, write_project
+from .warp import _MLSGridCache, _deform_grid, _image_grid, _render_grid
 
 
 _DEFAULT_IMAGE = Path(__file__).resolve().parents[1] / 'image' / 'test.png'
+_METHODS = {'affine': 'Affine', 'similarity': 'Similarity', 'rigid': 'Rigid'}
 
 
 def _to_qimage(image):
@@ -25,18 +30,47 @@ def _to_qimage(image):
 
 
 class _ImageCanvas(QWidget):
+    anchor_added = pyqtSignal(QPointF)
     drag_started = pyqtSignal()
     point_moved = pyqtSignal(QPointF)
     point_released = pyqtSignal(QPointF)
 
-    def __init__(self, image, grid, point, coordinate_size, *, draggable=False):
+    def __init__(self, *, draggable=False):
         super().__init__()
         self._draggable = draggable
         self._drag_origin = None
-        self._width, self._height = coordinate_size
+        self._show_grid = True
         self.setMinimumSize(185, 235)
         self.setMouseTracking(draggable)
+        if not draggable:
+            self.setCursor(Qt.CrossCursor)
+        checker = QPixmap(24, 24)
+        checker.fill(QColor('#f5f6f7'))
+        painter = QPainter(checker)
+        gray = QColor('#e0e4e8')
+        painter.fillRect(0, 0, 12, 12, gray)
+        painter.fillRect(12, 12, 12, 12, gray)
+        painter.end()
+        self._transparent_background = QBrush(checker)
+
+    def set_document(self, image, grid, point, coordinate_size, anchors):
+        self._width, self._height = coordinate_size
+        self.cancel_drag()
+        self.set_anchors(anchors)
         self.set_frame(image, grid, point)
+
+    def cancel_drag(self):
+        self._drag_origin = None
+        if self._draggable:
+            self.unsetCursor()
+
+    def set_anchors(self, anchors):
+        self._anchors = tuple(QPointF(*point) for point in anchors)
+        self.update()
+
+    def set_grid_visible(self, visible):
+        self._show_grid = visible
+        self.update()
 
     def set_frame(self, image, grid, point):
         self._image = image
@@ -69,12 +103,14 @@ class _ImageCanvas(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#161e26'))
+        painter.fillRect(self.rect(), QColor('#f4f5f6'))
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = self._image_rect()
         painter.save()
         painter.setClipRect(rect)
+        if self._image.hasAlphaChannel():
+            painter.fillRect(rect, self._transparent_background)
         scale = rect.width() / self._width
         center_x, center_y = rect.left() + 0.5 * scale, rect.top() + 0.5 * scale
         # 不同分辨率首尾像素的中心投到同一对网格边界。
@@ -84,17 +120,29 @@ class _ImageCanvas(QWidget):
             center_x - 0.5 * pixel_width, center_y - 0.5 * pixel_height,
             self._image.width() * pixel_width, self._image.height() * pixel_height,
         ), self._image)
-        painter.translate(center_x, center_y)
-        painter.scale(scale, scale)
-        pen = QPen(QColor(129, 197, 246, 138))
-        pen.setCosmetic(True)
-        pen.setWidthF(0.9)
-        painter.setPen(pen)
-        painter.drawPath(self._grid_path)
+        if self._show_grid:
+            painter.translate(center_x, center_y)
+            painter.scale(scale, scale)
+            pen = QPen(QColor(8, 126, 140, 148))
+            pen.setCosmetic(True)
+            pen.setWidthF(0.8)
+            painter.setPen(pen)
+            painter.drawPath(self._grid_path)
         painter.restore()
-        painter.setPen(QPen(QColor('#4d311b'), 1.5))
-        painter.setBrush(QColor('#ffb55e'))
-        painter.drawEllipse(self._canvas_point(self._point), 6.5, 6.5)
+        painter.setClipRect(rect)
+        if self._draggable:
+            painter.setPen(QPen(Qt.white, 2))
+            painter.setBrush(QColor('#168047'))
+            for anchor in self._anchors:
+                center = self._canvas_point(anchor)
+                painter.drawRect(QRectF(center.x() - 6, center.y() - 6, 12, 12))
+            painter.setBrush(QColor('#e92f38'))
+            painter.drawEllipse(self._canvas_point(self._point), 6, 6)
+        else:
+            painter.setPen(QPen(QColor('#1462c9'), 2))
+            painter.setBrush(Qt.NoBrush)
+            for point in (*self._anchors, self._point):
+                painter.drawEllipse(self._canvas_point(point), 6, 6)
 
     def _hits_point(self, pos):
         return (pos - self._canvas_point(self._point)).manhattanLength() <= 13
@@ -104,6 +152,17 @@ class _ImageCanvas(QWidget):
             self._drag_origin = (event.localPos(), self._point)
             self.setCursor(Qt.ClosedHandCursor)
             self.drag_started.emit()
+            event.accept()
+        elif not self._draggable and event.button() == Qt.LeftButton:
+            pos = event.localPos()
+            rect = self._image_rect()
+            points = (*self._anchors, self._point)
+            if rect.contains(pos) and all((pos - self._canvas_point(point)).manhattanLength() > 10 for point in points):
+                scale = rect.width() / self._width
+                self.anchor_added.emit(QPointF(
+                    (pos.x() - rect.left()) / scale - 0.5,
+                    (pos.y() - rect.top()) / scale - 0.5,
+                ))
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -137,69 +196,95 @@ class _ImageCanvas(QWidget):
             super().mouseReleaseEvent(event)
 
 
-class _RigidRenderer(QObject):
+@dataclass(frozen=True, eq=False)
+class _RenderConfig:
+    image: np.ndarray
+    grid: np.ndarray
+    source: np.ndarray
+    output_size: tuple
+    method: str
+    alpha: float
+
+
+class _MLSRenderer(QObject):
     finished = pyqtSignal(int, object, object, object, str)
 
-    def __init__(self, image, grid, source, output_size):
+    def __init__(self):
         super().__init__()
-        self.image = image
-        self.grid = grid
-        self.output_shape = output_size[::-1]
-        self.output_scale = (np.array(output_size) - 1) / grid[-1, -1]
-        self.source = source
+        self._config = None
         self._prepared = None
+        self._cache = None
 
-    @pyqtSlot(int, object)
-    def render(self, revision, point):
+    @pyqtSlot(int, object, object)
+    def render(self, revision, point, config):
         try:
-            if self._prepared is None:
-                self._prepared = _PreparedRigidDrag(self.grid, self.source, 1)
-            grid = self._prepared.deform(point)
+            if config is not self._config:
+                previous = self._config
+                if (previous is None or previous.grid is not config.grid
+                    or previous.source is not config.source or previous.alpha != config.alpha):
+                    self._prepared = None
+                    self._cache = _MLSGridCache()
+                self._config = config
+            if config.method == 'rigid':
+                if self._prepared is None:
+                    self._prepared = _PreparedRigidDrag(config.grid, config.source, config.alpha)
+                warped = self._prepared.deform(point)
+            else:
+                target = config.source.copy()
+                target[-1] = point
+                warped = _deform_grid(
+                    config.grid, config.source, target, config.method, config.alpha, cache=self._cache,
+                )
+            scale = (np.array(config.output_size) - 1) / config.grid[-1, -1]
             result = _to_qimage(_render_grid(
-                self.image, self.grid, grid * self.output_scale, output_shape=self.output_shape,
+                config.image, config.grid, warped * scale, output_shape=config.output_size[::-1],
             ))
         except (ValueError, np.linalg.LinAlgError, MemoryError) as error:
-            self.finished.emit(revision, point, None, None, str(error) or '无法生成图像。')
+            self.finished.emit(revision, point, None, None, str(error) or 'Could not render the image.')
             return
-        self.finished.emit(revision, point, result, grid, '')
+        self.finished.emit(revision, point, result, warped, '')
 
 
 class _RenderQueue(QObject):
     """每个分辨率保留一项正在计算和一个最新请求。"""
 
-    requested = pyqtSignal(int, object)
+    requested = pyqtSignal(int, object, object)
     finished = pyqtSignal(int, object, object, object, str)
 
-    def __init__(self, image, grid, source, output_size, parent):
+    def __init__(self, parent):
         super().__init__(parent)
         self._pending = None
-        self._running = False
+        self._running = None
         self._stopped = False
         self._thread = QThread(self)
-        self._renderer = _RigidRenderer(image, grid, source, output_size)
+        self._renderer = _MLSRenderer()
         self._renderer.moveToThread(self._thread)
         self._thread.finished.connect(self._renderer.deleteLater)
         self.requested.connect(self._renderer.render)
         self._renderer.finished.connect(self._complete)
         self._thread.start()
 
-    def submit(self, revision, point):
-        self._pending = (revision, point)
+    def submit(self, revision, point, config):
+        if self._running is not None:
+            running_revision, running_point, running_config = self._running
+            if running_revision == revision and running_config is config and np.array_equal(running_point, point):
+                self.clear_pending()
+                return
+        self._pending = (revision, point, config)
         self._dispatch()
 
     def clear_pending(self):
         self._pending = None
 
     def _dispatch(self):
-        if self._running or self._stopped or self._pending is None:
+        if self._running is not None or self._stopped or self._pending is None:
             return
-        job, self._pending = self._pending, None
-        self._running = True
-        self.requested.emit(*job)
+        self._running, self._pending = self._pending, None
+        self.requested.emit(*self._running)
 
     @pyqtSlot(int, object, object, object, str)
     def _complete(self, revision, point, image, grid, reason):
-        self._running = False
+        self._running = None
         if not self._stopped:
             self.finished.emit(revision, point, image, grid, reason)
             self._dispatch()
@@ -212,94 +297,326 @@ class _RenderQueue(QObject):
 
 
 class MLSQtWindow(QWidget):
-    """左图固定，右图显示当前刚性 MLS 结果和它的网格。"""
+    """在原图像素坐标中编辑固定点和一个拖动点。"""
 
-    _HINT = '拖动右图的橙色控制点，观察图像与网格的变形。'
+    _HINT = 'Ready'
 
-    def __init__(self, image):
+    def __init__(self, image, *, name='Untitled image'):
         super().__init__()
-        original = np.asarray(image)
-        if original.ndim != 3 or original.shape[2] not in (3, 4) or original.dtype != np.uint8:
-            raise ValueError('请选择 8 位 RGB 或 RGBA 图像。')
-        height, width = original.shape[:2]
-        if min(width, height) < 3:
-            raise ValueError('图像宽高至少需要 3 像素。')
-        size = (width, height)
-        scale = min(1, 200 / width, 250 / height)
-        preview_size = (max(3, round(width * scale)), max(3, round(height * scale)))
-        # 两种步长共享控制点，粗网格顶点也是细网格顶点。
-        fine_step = min(20, max(1, (min(size) - 1) // 4))
-        coarse_step = min(2 * fine_step, (min(size) - 1) // 2)
-        fine_grid = _image_grid(height, width, fine_step)
-        coarse_grid = _image_grid(height, width, coarse_step)
-        self._point = coarse_grid[coarse_grid.shape[0] // 2, coarse_grid.shape[1] // 2].astype(float)
-        corners = [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)]
-        source = np.vstack((corners, self._point))
-        image = _to_qimage(original)
-        self.left = _ImageCanvas(image, fine_grid, self._point, size)
-        self.right = _ImageCanvas(image, fine_grid, self._point, size, draggable=True)
+        image = self._validate_image(image)
+        self.resize(1000, 690)
 
-        self.setWindowTitle('MLS 刚性图像变形')
-        self.resize(940, 625)
+        self._file_name = QLabel(textFormat=Qt.PlainText)
+        self._file_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._source_detail = QLabel()
+        self._result_detail = QLabel()
+        self._status = QLabel(self._HINT, textFormat=Qt.PlainText)
+        self._status.setWordWrap(True)
+
+        files = QHBoxLayout()
+        self._open_button = QPushButton('Open…', shortcut='Ctrl+O')
+        self._save_button = QPushButton('Save project…', shortcut='Ctrl+S')
+        self._export_button = QPushButton('Export PNG…', shortcut='Ctrl+E')
+        self._export_button.setToolTip('Export the current result at the original size')
+        files.addWidget(self._open_button)
+        files.addWidget(self._save_button)
+        files.addWidget(self._export_button)
+        files.addWidget(self._file_name, 1)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel('MLS'))
+        self._method = QComboBox()
+        for method, label in _METHODS.items():
+            self._method.addItem(label, method)
+        controls.addWidget(self._method)
+        self._grid_toggle = QCheckBox('Show grid', checked=True)
+        controls.addStretch()
+        controls.addWidget(self._grid_toggle)
+
+        self.left = _ImageCanvas()
+        self.right = _ImageCanvas(draggable=True)
         panels = QHBoxLayout()
-        for title, canvas in (('原图', self.left), ('刚性变形', self.right)):
-            column = QVBoxLayout()
-            label = QLabel(title)
-            font = label.font()
-            font.setBold(True)
-            label.setFont(font)
-            column.addWidget(label)
-            column.addWidget(canvas, 1)
-            panels.addLayout(column, 1)
-        self._status = QLabel(self._HINT)
+        panels.setSpacing(12)
+        panels.addLayout(self._panel('Original · Click to add a fixed point', self._source_detail, self.left), 1)
+        panels.addLayout(self._panel('Result · Drag the red point', self._result_detail, self.right), 1)
+
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 10)
+        layout.setSpacing(8)
+        layout.addLayout(files)
+        layout.addLayout(controls)
         layout.addLayout(panels, 1)
         layout.addWidget(self._status)
 
         self._revision = 0
-        self._dragging = False
-        self._full_size_shown = True
-        self._preview = _RenderQueue(original, coarse_grid, source, preview_size, self)
-        self._original = _RenderQueue(original, fine_grid, source, size, self)
+        self._preview = _RenderQueue(self)
+        self._original = _RenderQueue(self)
         self._preview.finished.connect(partial(self._show_frame, full_size=False))
         self._original.finished.connect(partial(self._show_frame, full_size=True))
+        self._open_button.clicked.connect(self._choose_open)
+        self._save_button.clicked.connect(self._choose_save)
+        self._export_button.clicked.connect(self._choose_export)
+        self._method.currentIndexChanged.connect(self._change_method)
+        self._grid_toggle.toggled.connect(self.left.set_grid_visible)
+        self._grid_toggle.toggled.connect(self.right.set_grid_visible)
+        self.left.anchor_added.connect(self._add_anchor)
         self.right.drag_started.connect(self._start_drag)
         self.right.point_moved.connect(self._request_preview)
         self.right.point_released.connect(self._finish_drag)
         QApplication.instance().aboutToQuit.connect(self._stop_renderer)
+        self._set_document(image, name)
+
+    @staticmethod
+    def _panel(title, detail, canvas):
+        caption = QHBoxLayout()
+        caption.addWidget(QLabel(title), 1)
+        caption.addWidget(detail)
+        layout = QVBoxLayout()
+        layout.setSpacing(4)
+        layout.addLayout(caption)
+        layout.addWidget(canvas, 1)
+        return layout
+
+    @staticmethod
+    def _validate_image(image):
+        image = np.asarray(image)
+        if image.ndim != 3 or image.shape[2] not in (3, 4) or image.dtype != np.uint8:
+            raise ValueError('Choose an 8-bit RGB or RGBA image.')
+        if min(image.shape[:2]) < 3:
+            raise ValueError('The image must be at least 3 pixels wide and 3 pixels high.')
+        return image
+
+    def _set_document(self, image, name, project=None):
+        height, width = image.shape[:2]
+        self._document_name = name
+        self._image = image
+        self._size = (width, height)
+        scale = min(1, 200 / width, 250 / height)
+        self._preview_size = (max(3, round(width * scale)), max(3, round(height * scale)))
+        self._corners = np.array([(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)])
+        self._fine_step = min(20, max(1, (min(self._size) - 1) // 4))
+        self._alpha = 1.0
+        self._mode = 'rigid'
+        self._added_anchors = np.empty((0, 2))
+        coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
+        if project is None:
+            coarse = _image_grid(height, width, coarse_step)
+            self._source_point = coarse[coarse.shape[0] // 2, coarse.shape[1] // 2].astype(float)
+            self._target_point = self._source_point.copy()
+            self._initial_points = self._source_point[None, :]
+        else:
+            scale = (np.array(self._size) - 1) / (np.array(project.preview_size) - 1)
+            self._source_point = project.p[~project.locked][0] * scale
+            self._target_point = project.q[~project.locked][0] * scale
+            self._added_anchors = project.p[project.locked] * scale
+            self._initial_points = project.initial_p * scale
+            self._fine_step = max(1, round(project.grid_step * min(scale)))
+            self._mode, self._alpha = project.method, project.alpha
+
+        self._update_grid()
+        self._point = self._source_point.copy()
+        picture = _to_qimage(image)
+        self.left.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
+        self.right.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
+        self.setWindowTitle(f'MLS Desktop — {name}')
+        self._file_name.setText(f'{name} · {width} × {height}')
+        self._file_name.setToolTip(name)
+        self._update_source_detail()
+        signals_blocked = self._method.blockSignals(True)
+        self._method.setCurrentIndex(self._method.findData(self._mode))
+        self._method.blockSignals(signals_blocked)
+        self._refresh_result()
+
+    @staticmethod
+    def _grid_with_controls(height, width, step, controls):
+        grid = _image_grid(height, width, step)
+        # 插入控制点的行列，使原图与两种结果网格都精确经过控制点。
+        xs = np.union1d(grid[0, :, 0], controls[:, 0])
+        ys = np.union1d(grid[:, 0, 1], controls[:, 1])
+        return np.stack(np.meshgrid(xs, ys), axis=-1)
+
+    def _update_grid(self):
+        width, height = self._size
+        self._anchors = np.vstack((self._corners, self._added_anchors))
+        self._source = np.vstack((self._anchors, self._source_point))
+        controls = self._source[4:]
+        coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
+        self._fine_grid = self._grid_with_controls(height, width, self._fine_step, controls)
+        self._coarse_grid = self._grid_with_controls(height, width, coarse_step, controls)
+
+    def _update_source_detail(self):
+        self._source_detail.setText(f'{len(self._anchors)} fixed points')
+
+    def _update_configs(self):
+        self._preview_config = _RenderConfig(
+            self._image, self._coarse_grid, self._source, self._preview_size, self._mode, self._alpha,
+        )
+        self._original_config = _RenderConfig(
+            self._image, self._fine_grid, self._source, self._size, self._mode, self._alpha,
+        )
+
+    def _advance_revision(self):
+        self._revision += 1
+        self._preview.clear_pending()
+        self._original.clear_pending()
+
+    def _refresh_result(self):
+        self._advance_revision()
+        self.right.cancel_drag()
+        self._update_configs()
+        self._released_point = self._target_point
+        self._full_size_shown = False
+        if np.array_equal(self._source_point, self._target_point):
+            self._show_frame(self._revision, self._target_point, self.left._image, self._fine_grid, '', full_size=True)
+        else:
+            self._request_final(preview=True)
+
+    @pyqtSlot(QPointF)
+    def _add_anchor(self, point):
+        xy = np.rint([point.x(), point.y()])
+        if not np.all((xy > 0) & (xy < np.array(self._size) - 1)) or np.any(np.all(self._source == xy, axis=1)):
+            return
+        self._added_anchors = np.vstack((self._added_anchors, xy))
+        self._update_grid()
+        self.left.set_anchors(self._anchors)
+        self.left.draw_grid(self._fine_grid)
+        self._update_source_detail()
+        self._refresh_result()
+
+    @pyqtSlot()
+    def _change_method(self):
+        self._mode = self._method.currentData()
+        self._refresh_result()
+
+    def open_path(self, path):
+        """打开一张原图或一个已保存的项目。"""
+        path = Path(path).expanduser()
+        if path.suffix.lower() == '.npz':
+            project = read_project(path)
+            image = self._validate_image(project.image)
+            if (np.count_nonzero(~project.locked) != 1
+                or not np.array_equal(project.p[project.locked], project.q[project.locked])):
+                raise ValueError(
+                    'The project must have one draggable point. All other points must stay at their original positions.'
+                )
+            if len(np.unique(project.p, axis=0)) != len(project.p):
+                raise ValueError('The project contains control points at the same position.')
+            self._set_document(image, path.name, project)
+        else:
+            self._set_document(self._validate_image(read_image(path)), path.name)
+
+    def save_project(self, path):
+        """保存已松手提交的点位与原图。"""
+        p = np.vstack((self._added_anchors, self._source_point))
+        q = np.vstack((self._added_anchors, self._target_point))
+        locked = np.arange(len(p)) < len(self._added_anchors)
+        project = MLSProject(self._image, self._size, p, q, locked, self._mode,
+                             self._alpha, self._fine_step, self._initial_points)
+        write_project(Path(path).expanduser(), project)
+
+    def export_png(self, path):
+        """另存当前原尺寸结果，保留原图通道数。"""
+        if not self._export_button.isEnabled():
+            raise ValueError('Wait for the full-size result before exporting.')
+        image = self.right._image
+        height, width, channels = self._image.shape
+        data = image.constBits()
+        data.setsize(image.sizeInBytes())
+        rows = np.frombuffer(data, dtype=np.uint8).reshape(height, image.bytesPerLine())
+        write_png(Path(path).expanduser(), rows[:, :width * channels].reshape(height, width, channels))
+
+    def _choose_open(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Open image or project', '',
+            'Images and projects (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.npz);;All files (*)',
+        )
+        if path:
+            self._file_action('Open', self.open_path, path)
+
+    def _choose_save(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Save MLS project', Path(self._document_name).stem + '.npz', 'MLS projects (*.npz)',
+        )
+        if path:
+            self._file_action('Save', self.save_project, path, suffix='.npz')
+
+    def _choose_export(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Export PNG', Path(self._document_name).stem + '-deformed.png', 'PNG images (*.png)',
+            options=QFileDialog.DontConfirmOverwrite,
+        )
+        if path:
+            self._file_action('Export', self.export_png, path, suffix='.png')
+
+    def _file_action(self, label, action, path, *, suffix=None):
+        path = Path(path)
+        if suffix and path.suffix.lower() != suffix:
+            path = path.with_name(path.name + suffix)
+        try:
+            action(path)
+        except (OSError, TypeError, ValueError) as error:
+            self._status.setText(f'{label} failed. {error}')
+        else:
+            if label != 'Open' or self._full_size_shown:
+                self._status.setText(f'{label} complete · {path.name}')
 
     @pyqtSlot()
     def _start_drag(self):
-        self._revision += 1
-        self._dragging = True
-        self._preview.clear_pending()
-        self._original.clear_pending()
+        self._advance_revision()
+        self._released_point = None
+        self._export_button.setEnabled(False)
         self._status.setText(self._HINT)
 
     @pyqtSlot(QPointF)
     def _request_preview(self, point):
-        self._preview.submit(self._revision, np.array([point.x(), point.y()]))
+        self._preview.submit(self._revision, np.array([point.x(), point.y()]), self._preview_config)
 
     @pyqtSlot(QPointF)
     def _finish_drag(self, point):
-        self._dragging = False
-        self._preview.clear_pending()
-        target = np.array([point.x(), point.y()])
-        if self._full_size_shown and np.array_equal(target, self._point):
-            return
-        self._status.setText('正在生成原尺寸结果…')
-        self._original.submit(self._revision, target)
+        self._target_point = np.array([point.x(), point.y()])
+        self._released_point = self._target_point
+        point_shown = np.array_equal(self._target_point, self._point)
+        if point_shown:
+            self._preview.clear_pending()
+            if self._full_size_shown:
+                self._export_button.setEnabled(True)
+                return
+        self._request_final(preview=not point_shown)
+
+    def _request_final(self, *, preview):
+        self._export_button.setEnabled(False)
+        self._status.setText('Rendering full-size image…')
+        if preview:
+            self._preview.submit(self._revision, self._target_point, self._preview_config)
+        self._original.submit(self._revision, self._target_point, self._original_config)
 
     def _show_frame(self, revision, point, image, grid, reason, *, full_size):
-        if revision != self._revision or full_size == self._dragging:
+        if revision != self._revision:
             return
+        if self._released_point is None:
+            if full_size:
+                return
+        else:
+            if not np.array_equal(point, self._released_point):
+                return
+            if not full_size and self._full_size_shown and np.array_equal(point, self._point):
+                return
         if reason:
-            self._status.setText(f'预览失败。{reason}')
+            if full_size:
+                self._status.setText(f'Full-size rendering failed. {reason}')
+            elif self._released_point is None:
+                self._status.setText(f'Preview failed. {reason}')
             return
         self._point = point
         self._full_size_shown = full_size
+        self.right.set_anchors(self._anchors)
         self.right.set_frame(image, grid, point)
-        self._status.setText(self._HINT)
+        render_label = 'Full size' if full_size else 'Preview'
+        self._result_detail.setText(f'{image.width()} × {image.height()} · {render_label}')
+        if full_size:
+            self._export_button.setEnabled(True)
+        if full_size or self._released_point is None:
+            self._status.setText(self._HINT)
 
     @pyqtSlot()
     def _stop_renderer(self):
@@ -312,12 +629,12 @@ class MLSQtWindow(QWidget):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Qt 刚性 MLS 图像与网格变形演示')
-    parser.add_argument('image', nargs='?', type=Path, default=_DEFAULT_IMAGE, help='图像路径')
+    parser = argparse.ArgumentParser(description='Qt editor for MLS image deformation')
+    parser.add_argument('image', nargs='?', type=Path, default=_DEFAULT_IMAGE, help='Path to an input image')
     args = parser.parse_args()
     app = QApplication([])
     try:
-        window = MLSQtWindow(read_image(args.image))
+        window = MLSQtWindow(read_image(args.image), name=args.image.name)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     window.show()
