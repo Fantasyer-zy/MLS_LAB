@@ -2099,3 +2099,95 @@ if (-not $mlsEditorLog.Contains("- 完整提交 ID $($mlsEditorCommit[1])")) {
 }
 git --no-optional-locks status --short --branch
 ```
+
+## Git提交
+
+- 提交时间 2026-11-18T16:42:50+08:00
+- 完整提交 ID ed689db347000c58b7b1d013715bd77e00a17f66
+- 提交说明 Expand Qt MLS editor controls and keep tests local
+
+## 2026-11-18 实时拖动耗时复测与 GPU 方案评估
+
+### 用户
+
+接下来主要针对实时交互上进行优化，当前由于延迟问题并不能做到实际拖动的过程中就实现实时得渲染，我觉得这部分可以考虑使用gpu加速，因为中间的过程主要涉及到矩阵上的计算，可以考虑引入gpu（这一轮不改动代码）
+
+### 助手（进度）
+
+我会先核对拖动链路和已有耗时，再比较两条 GPU 加速路线：把 MLS 矩阵计算移到 GPU，或者把网格渲染也放到 GPU。这一轮只做分析和测量，不改代码。
+
+连续拖动的初测里，MLS 顶点计算中位数不到 1 ms，逐像素渲染和 Qt 更新占的时间更多。机器能创建 OpenGL 3.3 上下文，当前实际使用 Intel 核显。我会再复测端到端延迟，看看哪些阶段最值得先动。
+
+### 助手
+
+使用现有代码在 `enve` Python 环境中通过 `python -B -` 执行临时测量，设置 `QT_QPA_PLATFORM=offscreen`。运行时给已有方法加计时包装，仓库未新增测试脚本。用 `image/test.png` 和 `image/grid.webp`，四角固定加一个拖动点。每组预热 3 帧，按住控制点，沿原图 `(220, −175)` 像素的位移发送 48 个 Qt `MouseMove` 事件，间隔约 8.3 ms。按最终画布绘制的控制点坐标匹配输入，记录事件送达至 Qt `paintEvent` 返回的时间。另记录 MLS 顶点计算、原生网格光栅化、QImage 构造、网格路径构建和画布绘制，并检查 NumPy 回退。这个计时包括 Qt 调度，不含桌面合成与显示器扫描。
+
+复测结果如下。表中耗时单位为毫秒，分段列为 P50，端到端列为 P50 / P95。
+
+| 素材与变换 | 预览尺寸 | MLS | 光栅化 | Qt 网格路径与画布绘制两段 P50 | 输入至绘制结束 | 实际绘制的点位 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `test.png` 刚性 | 200 × 250 | 0.51 | 5.98 | 2.92 + 2.16 | 21.74 / 26.71 | 14 / 48 |
+| `test.png` Affine | 200 × 250 | 0.41 | 5.90 | 2.88 + 2.33 | 21.67 / 27.43 | 14 / 48 |
+| `test.png` Similarity | 200 × 250 | 0.54 | 5.99 | 2.87 + 2.14 | 21.46 / 26.90 | 14 / 48 |
+| `grid.webp` 刚性 | 200 × 125 | 0.41 | 3.18 | 1.08 + 2.86 | 20.73 / 27.44 | 14 / 48 |
+
+复测四组各完成 27 个后台渲染，未触发 NumPy 回退，QImage 构造 P50 为 0.06–0.08 ms。初测木偶图刚性组端到端 P95 为 53.28 ms，同样未回退。初测和复测均表明矩阵阶段中位数不到 1 ms，当前上屏延迟的主要开销来自光栅化、网格路径和排队绘制。 [渲染工作线程](src/qt_ui.py) · [光栅化](src/warp.py)
+
+建议先做 GPU 预览原型。CPU 继续复用 MLS 缓存计算顶点。右侧 `QOpenGLWidget` 可以在打开图片时上传原图纹理、网格索引和纹理坐标；拖动时更新顶点，GPU 直接画变形图和网格。原图纹理常驻 GPU，预览每帧避免把输出像素读回 CPU。原型可用三角网格验证延迟，三角形内的 UV 插值与当前四边形双线性反解存在差异。重点检查强变形、折叠重叠和 RGBA 边缘，采样沿用预乘透明度。原尺寸渲染和 PNG 导出继续沿用现有路径。如果预览需要更一致的几何，再试在片元着色器中按目标四边形求逆。
+
+用 `nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader` 检测到 RTX 4060 Laptop GPU，`QOpenGLContext` 与 `QOffscreenSurface` 探针成功创建了 OpenGL 3.3 Core 上下文，`GL_RENDERER` 实际是 Intel Raptor Lake 核显。原型测量应记录实际渲染器，按相同轨迹比较输入到画布绘制的 P50 / P95、帧间隔与输出差异，以 60 Hz 的 16.7 ms 帧预算作为目标。该轮没有部署 GPU 渲染，因此没有 GPU 提速数据。
+
+参考资料。[Qt 5 的 QOpenGLWidget](https://codebrowser.dev/qt5/qtbase/src/widgets/kernel/qopenglwidget.cpp.html) · [Khronos GLSL 插值](https://wikis.khronos.org/opengl/Type_Qualifier_%28GLSL%29) · [OpenGL 读回同步](https://wikis.khronos.org/opengl/Memory_Model) · [NVIDIA 数据传输建议](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device)
+
+## 2026-11-18 Qt 拖动预览的 OpenGL 光栅化
+
+### 用户
+
+第一版先做**加速拖动预览的光栅化和绘制**
+
+### 助手（进度）
+
+我会先实现右侧画布的 OpenGL 拖动预览：CPU 继续计算 MLS 顶点，GPU 绘制变形图和网格。接好后，我会用上一轮的拖动轨迹对比延迟，并检查松手切换、透明图和 CPU 回退。
+
+GPU 预览已在 Windows 上跑通，两张测试图松手后都切回了 CPU 的原尺寸结果。OpenGL 当前使用 Intel 核显。现在我会用同一套 Qt 窗口和拖动轨迹做 CPU／GPU 对照，并单独检查透明边缘和回退行为。
+
+同轨迹复测显示，木偶图刚性预览的 P95 从 32.09 ms 降到 27.46 ms，另外两种变换的降幅更大。首轮测试也暴露了 OpenGL 首帧初始化的停顿，我已把这部分移到窗口打开时预热。两种预览模式松手后的 PNG 导出已经逐像素对上。
+
+### 助手
+
+Qt 右图拖动使用 OpenGL 3.3 预览。后台沿用三种 MLS 的 CPU 顶点和缓存，预览工作线程只交回变形网格。`QOpenGLWidget` 持有原图纹理、UV 和网格索引，直接在右侧画布绘制图像、网格、固定点及拖动点。每帧上传变形顶点，按四边形凸性更新有效三角形索引。OpenGL 使用预乘透明度、同深度下的先覆盖规则和裁剪。原尺寸输出沿用 CPU 的四边形双线性反解，松手时先保留最终点位预览，再切换原尺寸结果。OpenGL 失败自动回退，`python -m src.qt_ui --cpu-preview` 可直接选择 CPU。
+
+初测 GLSL、纹理和缓冲区在第一帧初始化，四组首次绘制中位数为 92–143 ms。调整后在显示窗口及打开图像时预热，同一进程后续 GPU 窗口的显示和初始化计时约 143–234 ms，首次拖动绘制中位数为 35–55 ms。预览三角形插值是本轮选定的近似。 [OpenGL 预览](src/qt_gl.py) · [Qt 接入](src/qt_ui.py) · [运行说明](README.md)
+
+### 测试与结果
+
+在 `enve` Python 环境以 `QT_QPA_PLATFORM=windows` 运行临时 `python -B -` 脚本。用 `Qt.WA_DontShowOnScreen` 创建同尺寸 Qt 窗口，使用 QTest 按住控制点，预热 3 帧，沿原图 `(220, −175)` 像素发送 48 个 `MouseMove`，每次相隔约 8.3 ms。每组交错运行 CPU 和 GPU 各三轮。对实际绘制的点位测输入到绘制完成的时间，CPU 计到 `paintEvent` 返回，GPU 计到 `paintGL` 提交后 `glFinish` 返回。实际 GPU 为 Intel RaptorLake-S Mobile Graphics Controller。下表计时包含 Qt 调度，单位为毫秒。
+
+| 素材与变换 | CPU P50 / P95 | GPU P50 / P95 | CPU 绘制点位 / 48，三轮 | GPU 绘制点位 / 48，三轮 |
+| --- | ---: | ---: | --- | --- |
+| `test.png` 刚性 | 23.12 / 32.09 | 18.56 / 27.46 | 22、22、23 | 25、22、25 |
+| `test.png` Affine | 27.21 / 48.06 | 17.17 / 22.63 | 20、20、18 | 22、22、22 |
+| `test.png` Similarity | 27.42 / 52.03 | 17.84 / 22.26 | 17、22、23 | 24、23、27 |
+| `grid.webp` 刚性 | 20.61 / 29.95 | 17.15 / 20.49 | 22、22、25 | 22、21、20 |
+
+原尺寸与视觉对照同样使用 Windows Qt 的临时脚本。分别对 `test.png` 和 `grid.webp` 测试普通位移 `(220, −175)` 及大位移 `(-510, 440)`、`(-410, -210)`。两种预览模式分别松手后导出 PNG，用 Pillow/NumPy 逐像素比较，四组全部一致，尺寸和 RGB/RGBA 模式相同。对 GPU 预览截图和松手后的 CPU 画布截图在图像区域求 RGB 平均绝对差，四组为 0.86–1.07/255。四组松手都保持最终控制点坐标，旧预览不能覆盖已经显示的原尺寸画面。
+
+另用合成 120 × 80 RGBA 纹理在 GPU 读回少量像素，验证纹理方向、透明像素的隐藏颜色不会污染边缘、两格翻折重叠时先覆盖的透明单元保留归属、非凸单元跳过。以 `QT_SCALE_FACTOR=1.25` 验证网格开关、窗口缩放和切图，旧请求无法覆盖新图。分别注入模块不可用、初始化失败和绘制失败，均回退到 CPU，运行中失败会重绘最新点位并正常完成原尺寸结果。这些验证通过临时脚本执行，仓库未新增测试文件。
+
+现有回归测试以 `QT_QPA_PLATFORM=offscreen` 运行 `python -B -m unittest discover -s tests -v`，17 项通过，覆盖渲染、MLS 缓存与 Qt 调度。`git diff --check` 通过。 [Qt OpenGL 资源初始化说明](https://doc.qt.io/qt-6/qopenglwidget.html)
+
+## 2026-11-18 用户实测 GPU 拖动预览与提交准备
+
+### 用户
+
+我用test.png实测的效果确实延迟少了很多，将这部分改动git并写进AI_LOG
+
+### 助手（进度）
+
+我会核对 GPU 预览改动和暂存区，把你的 `test.png` 实测反馈追加到 `AI_LOG.md`，再提交这部分改动。
+
+### 助手
+
+用户用 `test.png` 实际拖动，反馈延迟明显降低。另核对当前工作树的 RGB 未覆盖区域白底及 RGBA 透明底。Windows Qt 下将合成 120 × 80 图像的网格缩小至画布内部，用原生及 NumPy 路径验证背景与像素值，再在 Intel OpenGL 上读回一个未覆盖的 RGB 像素，确认三条路径的背景行为符合预期。现有 17 项测试通过。
+
+GPU 提交范围为 `src/qt_gl.py`、`src/qt_ui.py`、`src/warp.py`、`README.md` 和本日志。Notebook 差异仅为运行输出及执行计数。执行 `git add` 时无法创建 `.git/index.lock`，返回 `Permission denied`，因此没有生成提交。单独快照为 `build/qt-gpu-preview.patch`，在可写 Git 索引的项目终端中用 `git apply --cached build/qt-gpu-preview.patch` 可暂存 GPU 改动，后续工作树里的多点交互可继续保留。

@@ -68,7 +68,7 @@ def _cross(a, b):
     return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
 
 
-def _render_grid(image, grid, warped_grid, *, output_shape=None):
+def _render_grid(image, grid, warped_grid, *, output_shape=None, background=0):
     """源网格使用输入像素坐标，目标网格使用输出像素坐标。"""
     shape = image.shape[:2] if output_shape is None else tuple(map(operator.index, output_shape))
     if len(shape) != 2 or min(shape) <= 0:
@@ -77,7 +77,7 @@ def _render_grid(image, grid, warped_grid, *, output_shape=None):
         _grid_native is not None and image.dtype == np.uint8
         and (shape == image.shape[:2] or getattr(_grid_native, 'supports_output_shape', False))
     ):
-        output = np.zeros((*shape, image.shape[2]), dtype=image.dtype)
+        output = np.full((*shape, image.shape[2]), background, dtype=image.dtype)
         rendered = _grid_native.render(
             np.ascontiguousarray(image),
             np.require(grid, dtype=np.float64, requirements=("C", "A")),
@@ -89,12 +89,12 @@ def _render_grid(image, grid, warped_grid, *, output_shape=None):
         )
         if rendered:
             return output
-    return _render_grid_numpy(image, grid, warped_grid, output_shape=shape)
+    return _render_grid_numpy(image, grid, warped_grid, output_shape=shape, background=background)
 
 
-def _render_grid_numpy(image, grid, warped_grid, *, output_shape=None):
+def _render_grid_numpy(image, grid, warped_grid, *, output_shape=None, background=0):
     height, width = image.shape[:2] if output_shape is None else output_shape
-    output = np.zeros((height, width, image.shape[2]), dtype=image.dtype)
+    output = np.full((height, width, image.shape[2]), background, dtype=image.dtype)
     filled = np.zeros((height, width), dtype=bool)
     integer_pixels = image.dtype.kind in 'ui'
     has_alpha = image.shape[2] == 4

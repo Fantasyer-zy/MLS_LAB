@@ -6,7 +6,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from PyQt5.QtCore import QObject, QPointF, QRectF, QThread, Qt, pyqtSignal, pyqtSlot
+from PyQt5.QtCore import QObject, QPointF, QRectF, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
@@ -16,6 +16,11 @@ from PyQt5.QtWidgets import (
 from .mls import _PreparedRigidDrag
 from .project_io import MLSProject, read_image, read_project, write_png, write_project
 from .warp import _MLSGridCache, _deform_grid, _image_grid, _render_grid
+
+try:
+    from .qt_gl import _GLPreview
+except ImportError:
+    _GLPreview = None
 
 
 _DEFAULT_IMAGE = Path(__file__).resolve().parents[1] / 'image' / 'test.png'
@@ -204,6 +209,7 @@ class _RenderConfig:
     output_size: tuple
     method: str
     alpha: float
+    vertices_only: bool = False
 
 
 class _MLSRenderer(QObject):
@@ -235,10 +241,13 @@ class _MLSRenderer(QObject):
                 warped = _deform_grid(
                     config.grid, config.source, target, config.method, config.alpha, cache=self._cache,
                 )
-            scale = (np.array(config.output_size) - 1) / config.grid[-1, -1]
-            result = _to_qimage(_render_grid(
-                config.image, config.grid, warped * scale, output_shape=config.output_size[::-1],
-            ))
+            result = None
+            if not config.vertices_only:
+                scale = (np.array(config.output_size) - 1) / config.grid[-1, -1]
+                result = _to_qimage(_render_grid(
+                    config.image, config.grid, warped * scale, output_shape=config.output_size[::-1],
+                    background=255 if config.image.shape[2] == 3 else 0,
+                ))
         except (ValueError, np.linalg.LinAlgError, MemoryError) as error:
             self.finished.emit(revision, point, None, None, str(error) or 'Could not render the image.')
             return
@@ -301,7 +310,7 @@ class MLSQtWindow(QWidget):
 
     _HINT = 'Ready'
 
-    def __init__(self, image, *, name='Untitled image'):
+    def __init__(self, image, *, name='Untitled image', gpu_preview=True):
         super().__init__()
         image = self._validate_image(image)
         self.resize(1000, 690)
@@ -335,6 +344,14 @@ class MLSQtWindow(QWidget):
 
         self.left = _ImageCanvas()
         self.right = _ImageCanvas(draggable=True)
+        self._gpu_preview = None
+        if gpu_preview and _GLPreview is not None and QApplication.platformName() not in ('offscreen', 'minimal'):
+            self._gpu_preview = _GLPreview(self.right)
+            self._gpu_preview.failed.connect(self._disable_gpu_preview, Qt.QueuedConnection)
+            overlay = QVBoxLayout(self.right)
+            overlay.setContentsMargins(0, 0, 0, 0)
+            overlay.addWidget(self._gpu_preview)
+            self._grid_toggle.toggled.connect(self._gpu_preview.update)
         panels = QHBoxLayout()
         panels.setSpacing(12)
         panels.addLayout(self._panel('Original · Click to add a fixed point', self._source_detail, self.left), 1)
@@ -418,6 +435,8 @@ class MLSQtWindow(QWidget):
         picture = _to_qimage(image)
         self.left.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
         self.right.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
+        if self._gpu_preview is not None:
+            self._gpu_preview.hide()
         self.setWindowTitle(f'MLS Desktop — {name}')
         self._file_name.setText(f'{name} · {width} × {height}')
         self._file_name.setToolTip(name)
@@ -426,6 +445,19 @@ class MLSQtWindow(QWidget):
         self._method.setCurrentIndex(self._method.findData(self._mode))
         self._method.blockSignals(signals_blocked)
         self._refresh_result()
+        if self.isVisible() and self._gpu_preview is not None:
+            QTimer.singleShot(0, self._warm_gpu_preview)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._gpu_preview is not None:
+            QTimer.singleShot(0, self._warm_gpu_preview)
+
+    def _warm_gpu_preview(self):
+        preview = self._gpu_preview
+        if preview is not None and self.isVisible() and not preview.isVisible():
+            if not preview.warm_up(self._image, self._coarse_grid, self._anchors, self._source_point):
+                self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
 
     @staticmethod
     def _grid_with_controls(height, width, step, controls):
@@ -450,6 +482,7 @@ class MLSQtWindow(QWidget):
     def _update_configs(self):
         self._preview_config = _RenderConfig(
             self._image, self._coarse_grid, self._source, self._preview_size, self._mode, self._alpha,
+            vertices_only=self._gpu_preview is not None,
         )
         self._original_config = _RenderConfig(
             self._image, self._fine_grid, self._source, self._size, self._mode, self._alpha,
@@ -457,6 +490,7 @@ class MLSQtWindow(QWidget):
 
     def _advance_revision(self):
         self._revision += 1
+        self._last_preview_point = None
         self._preview.clear_pending()
         self._original.clear_pending()
 
@@ -569,7 +603,11 @@ class MLSQtWindow(QWidget):
 
     @pyqtSlot(QPointF)
     def _request_preview(self, point):
-        self._preview.submit(self._revision, np.array([point.x(), point.y()]), self._preview_config)
+        self._submit_preview(np.array([point.x(), point.y()]))
+
+    def _submit_preview(self, point):
+        self._last_preview_point = point
+        self._preview.submit(self._revision, point, self._preview_config)
 
     @pyqtSlot(QPointF)
     def _finish_drag(self, point):
@@ -587,8 +625,24 @@ class MLSQtWindow(QWidget):
         self._export_button.setEnabled(False)
         self._status.setText('Rendering full-size image…')
         if preview:
-            self._preview.submit(self._revision, self._target_point, self._preview_config)
+            self._submit_preview(self._target_point)
         self._original.submit(self._revision, self._target_point, self._original_config)
+
+    @pyqtSlot(str)
+    def _disable_gpu_preview(self, reason):
+        preview = self._gpu_preview
+        if preview is None:
+            return
+        preview.hide()
+        preview.release_resources()
+        preview.deleteLater()
+        self._gpu_preview = None
+        self._update_configs()
+        point = self._released_point if self._released_point is not None else self._last_preview_point
+        if point is not None and not (self._full_size_shown and np.array_equal(point, self._point)):
+            self._submit_preview(point)
+        if reason:
+            self._result_detail.setToolTip(f'CPU preview · {reason}')
 
     def _show_frame(self, revision, point, image, grid, reason, *, full_size):
         if revision != self._revision:
@@ -607,12 +661,24 @@ class MLSQtWindow(QWidget):
             elif self._released_point is None:
                 self._status.setText(f'Preview failed. {reason}')
             return
+        if image is None:
+            preview = self._gpu_preview
+            if preview is None:
+                return
+            if not preview.set_frame(self._image, self._coarse_grid, grid, self._anchors, point):
+                self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
+                return
+            self.right._point = QPointF(*point)
+            self._result_detail.setText('GPU preview')
+        else:
+            if self._gpu_preview is not None:
+                self._gpu_preview.hide()
+            self.right.set_anchors(self._anchors)
+            self.right.set_frame(image, grid, point)
+            render_label = 'Full size' if full_size else 'Preview'
+            self._result_detail.setText(f'{image.width()} × {image.height()} · {render_label}')
         self._point = point
         self._full_size_shown = full_size
-        self.right.set_anchors(self._anchors)
-        self.right.set_frame(image, grid, point)
-        render_label = 'Full size' if full_size else 'Preview'
-        self._result_detail.setText(f'{image.width()} × {image.height()} · {render_label}')
         if full_size:
             self._export_button.setEnabled(True)
         if full_size or self._released_point is None:
@@ -625,16 +691,19 @@ class MLSQtWindow(QWidget):
 
     def closeEvent(self, event):
         self._stop_renderer()
+        if self._gpu_preview is not None:
+            self._gpu_preview.release_resources()
         super().closeEvent(event)
 
 
 def main():
     parser = argparse.ArgumentParser(description='Qt editor for MLS image deformation')
     parser.add_argument('image', nargs='?', type=Path, default=_DEFAULT_IMAGE, help='Path to an input image')
+    parser.add_argument('--cpu-preview', action='store_true', help='Use the original CPU preview renderer')
     args = parser.parse_args()
     app = QApplication([])
     try:
-        window = MLSQtWindow(read_image(args.image), name=args.image.name)
+        window = MLSQtWindow(read_image(args.image), name=args.image.name, gpu_preview=not args.cpu_preview)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     window.show()
