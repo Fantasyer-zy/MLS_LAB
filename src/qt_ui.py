@@ -35,8 +35,9 @@ def _to_qimage(image):
 
 
 class _ImageCanvas(QWidget):
-    anchor_added = pyqtSignal(QPointF)
-    drag_started = pyqtSignal()
+    control_added = pyqtSignal(QPointF)
+    lock_toggled = pyqtSignal(int)
+    drag_started = pyqtSignal(int)
     point_moved = pyqtSignal(QPointF)
     point_released = pyqtSignal(QPointF)
 
@@ -58,28 +59,32 @@ class _ImageCanvas(QWidget):
         painter.end()
         self._transparent_background = QBrush(checker)
 
-    def set_document(self, image, grid, point, coordinate_size, anchors):
+    def set_document(self, image, grid, coordinate_size, corners, points, locked):
         self._width, self._height = coordinate_size
         self.cancel_drag()
-        self.set_anchors(anchors)
-        self.set_frame(image, grid, point)
+        self._corners = corners
+        self.set_controls(points, locked)
+        self.set_frame(image, grid)
 
     def cancel_drag(self):
         self._drag_origin = None
         if self._draggable:
             self.unsetCursor()
 
-    def set_anchors(self, anchors):
-        self._anchors = tuple(QPointF(*point) for point in anchors)
-        self.update()
+    def set_controls(self, points, locked):
+        self._points = points
+        self._locked = locked
+
+    def _control_groups(self):
+        fixed = np.vstack((self._corners, self._points[self._locked]))
+        return fixed, self._points[~self._locked]
 
     def set_grid_visible(self, visible):
         self._show_grid = visible
         self.update()
 
-    def set_frame(self, image, grid, point):
+    def set_frame(self, image, grid):
         self._image = image
-        self._point = QPointF(*point)
         self.draw_grid(grid)
 
     def draw_grid(self, grid):
@@ -136,35 +141,49 @@ class _ImageCanvas(QWidget):
         painter.restore()
         painter.setClipRect(rect)
         if self._draggable:
+            fixed, movable = self._control_groups()
             painter.setPen(QPen(Qt.white, 2))
             painter.setBrush(QColor('#168047'))
-            for anchor in self._anchors:
-                center = self._canvas_point(anchor)
+            for point in fixed:
+                center = self._canvas_point(QPointF(*point))
                 painter.drawRect(QRectF(center.x() - 6, center.y() - 6, 12, 12))
             painter.setBrush(QColor('#e92f38'))
-            painter.drawEllipse(self._canvas_point(self._point), 6, 6)
+            for point in movable:
+                painter.drawEllipse(self._canvas_point(QPointF(*point)), 6, 6)
         else:
             painter.setPen(QPen(QColor('#1462c9'), 2))
             painter.setBrush(Qt.NoBrush)
-            for point in (*self._anchors, self._point):
-                painter.drawEllipse(self._canvas_point(point), 6, 6)
+            for point in (*self._corners, *self._points):
+                painter.drawEllipse(self._canvas_point(QPointF(*point)), 6, 6)
 
-    def _hits_point(self, pos):
-        return (pos - self._canvas_point(self._point)).manhattanLength() <= 13
+    def _hit_control(self, pos):
+        nearest = min(
+            (((pos - self._canvas_point(QPointF(*point))).manhattanLength(), locked, -index)
+             for index, (point, locked) in enumerate(zip(self._points, self._locked))),
+            default=None,
+        )
+        return -nearest[2] if nearest is not None and nearest[0] <= 13 else None
 
     def mousePressEvent(self, event):
-        if self._draggable and event.button() == Qt.LeftButton and self._hits_point(event.localPos()):
-            self._drag_origin = (event.localPos(), self._point)
-            self.setCursor(Qt.ClosedHandCursor)
-            self.drag_started.emit()
-            event.accept()
+        if self._draggable and self._drag_origin is None and event.button() in (Qt.LeftButton, Qt.RightButton):
+            index = self._hit_control(event.localPos())
+            if index is not None and (event.button() == Qt.RightButton or not self._locked[index]):
+                if event.button() == Qt.RightButton:
+                    self.lock_toggled.emit(index)
+                else:
+                    scale = self._image_rect().width() / self._width
+                    self._drag_origin = (event.localPos(), QPointF(*self._points[index]), scale)
+                    self.setCursor(Qt.ClosedHandCursor)
+                    self.drag_started.emit(index)
+                event.accept()
+                return
+            super().mousePressEvent(event)
         elif not self._draggable and event.button() == Qt.LeftButton:
             pos = event.localPos()
             rect = self._image_rect()
-            points = (*self._anchors, self._point)
-            if rect.contains(pos) and all((pos - self._canvas_point(point)).manhattanLength() > 10 for point in points):
+            if rect.contains(pos):
                 scale = rect.width() / self._width
-                self.anchor_added.emit(QPointF(
+                self.control_added.emit(QPointF(
                     (pos.x() - rect.left()) / scale - 0.5,
                     (pos.y() - rect.top()) / scale - 0.5,
                 ))
@@ -173,8 +192,7 @@ class _ImageCanvas(QWidget):
             super().mousePressEvent(event)
 
     def _drag_position(self, pos):
-        start, anchor = self._drag_origin
-        scale = self._image_rect().width() / self._width
+        start, anchor, scale = self._drag_origin
         target = anchor + (pos - start) / scale
         return QPointF(
             min(max(target.x(), 0), self._width - 1),
@@ -186,7 +204,9 @@ class _ImageCanvas(QWidget):
             self.point_moved.emit(self._drag_position(event.localPos()))
             event.accept()
         elif self._draggable:
-            self.setCursor(Qt.OpenHandCursor if self._hits_point(event.localPos()) else Qt.ArrowCursor)
+            index = self._hit_control(event.localPos())
+            movable = index is not None and not self._locked[index]
+            self.setCursor(Qt.OpenHandCursor if movable else Qt.ArrowCursor)
         else:
             super().mouseMoveEvent(event)
 
@@ -222,7 +242,7 @@ class _MLSRenderer(QObject):
         self._cache = None
 
     @pyqtSlot(int, object, object)
-    def render(self, revision, point, config):
+    def render(self, revision, targets, config):
         try:
             if config is not self._config:
                 previous = self._config
@@ -231,13 +251,12 @@ class _MLSRenderer(QObject):
                     self._prepared = None
                     self._cache = _MLSGridCache()
                 self._config = config
-            if config.method == 'rigid':
+            if config.method == 'rigid' and len(targets) == 1:
                 if self._prepared is None:
                     self._prepared = _PreparedRigidDrag(config.grid, config.source, config.alpha)
-                warped = self._prepared.deform(point)
+                warped = self._prepared.deform(targets[0])
             else:
-                target = config.source.copy()
-                target[-1] = point
+                target = np.vstack((config.source[:4], targets))
                 warped = _deform_grid(
                     config.grid, config.source, target, config.method, config.alpha, cache=self._cache,
                 )
@@ -249,9 +268,9 @@ class _MLSRenderer(QObject):
                     background=255 if config.image.shape[2] == 3 else 0,
                 ))
         except (ValueError, np.linalg.LinAlgError, MemoryError) as error:
-            self.finished.emit(revision, point, None, None, str(error) or 'Could not render the image.')
+            self.finished.emit(revision, targets, None, None, str(error) or 'Could not render the image.')
             return
-        self.finished.emit(revision, point, result, warped, '')
+        self.finished.emit(revision, targets, result, warped, '')
 
 
 class _RenderQueue(QObject):
@@ -273,13 +292,13 @@ class _RenderQueue(QObject):
         self._renderer.finished.connect(self._complete)
         self._thread.start()
 
-    def submit(self, revision, point, config):
+    def submit(self, revision, targets, config):
         if self._running is not None:
-            running_revision, running_point, running_config = self._running
-            if running_revision == revision and running_config is config and np.array_equal(running_point, point):
+            running_revision, running_targets, running_config = self._running
+            if running_revision == revision and running_config is config and np.array_equal(running_targets, targets):
                 self.clear_pending()
                 return
-        self._pending = (revision, point, config)
+        self._pending = (revision, targets, config)
         self._dispatch()
 
     def clear_pending(self):
@@ -292,10 +311,10 @@ class _RenderQueue(QObject):
         self.requested.emit(*self._running)
 
     @pyqtSlot(int, object, object, object, str)
-    def _complete(self, revision, point, image, grid, reason):
+    def _complete(self, revision, targets, image, grid, reason):
         self._running = None
         if not self._stopped:
-            self.finished.emit(revision, point, image, grid, reason)
+            self.finished.emit(revision, targets, image, grid, reason)
             self._dispatch()
 
     def stop(self):
@@ -306,7 +325,7 @@ class _RenderQueue(QObject):
 
 
 class MLSQtWindow(QWidget):
-    """在原图像素坐标中编辑固定点和一个拖动点。"""
+    """在原图像素坐标中编辑成对的控制点。"""
 
     _HINT = 'Ready'
 
@@ -326,10 +345,13 @@ class MLSQtWindow(QWidget):
         self._open_button = QPushButton('Open…', shortcut='Ctrl+O')
         self._save_button = QPushButton('Save project…', shortcut='Ctrl+S')
         self._export_button = QPushButton('Export PNG…', shortcut='Ctrl+E')
+        self._reset_button = QPushButton('Reset')
+        self._reset_button.setToolTip('Restore the original image and initial control points')
         self._export_button.setToolTip('Export the current result at the original size')
         files.addWidget(self._open_button)
         files.addWidget(self._save_button)
         files.addWidget(self._export_button)
+        files.addWidget(self._reset_button)
         files.addWidget(self._file_name, 1)
 
         controls = QHBoxLayout()
@@ -354,8 +376,9 @@ class MLSQtWindow(QWidget):
             self._grid_toggle.toggled.connect(self._gpu_preview.update)
         panels = QHBoxLayout()
         panels.setSpacing(12)
-        panels.addLayout(self._panel('Original · Click to add a fixed point', self._source_detail, self.left), 1)
-        panels.addLayout(self._panel('Result · Drag the red point', self._result_detail, self.right), 1)
+        panels.addLayout(self._panel('Original · Click to add a point', self._source_detail, self.left), 1)
+        self.right.setToolTip('Drag red points. Right-click a point to lock or unlock it.')
+        panels.addLayout(self._panel('Result · Drag red points', self._result_detail, self.right), 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 10)
@@ -373,10 +396,12 @@ class MLSQtWindow(QWidget):
         self._open_button.clicked.connect(self._choose_open)
         self._save_button.clicked.connect(self._choose_save)
         self._export_button.clicked.connect(self._choose_export)
+        self._reset_button.clicked.connect(self._reset)
         self._method.currentIndexChanged.connect(self._change_method)
         self._grid_toggle.toggled.connect(self.left.set_grid_visible)
         self._grid_toggle.toggled.connect(self.right.set_grid_visible)
-        self.left.anchor_added.connect(self._add_anchor)
+        self.left.control_added.connect(self._add_control)
+        self.right.lock_toggled.connect(self._toggle_lock)
         self.right.drag_started.connect(self._start_drag)
         self.right.point_moved.connect(self._request_preview)
         self.right.point_released.connect(self._finish_drag)
@@ -414,27 +439,27 @@ class MLSQtWindow(QWidget):
         self._fine_step = min(20, max(1, (min(self._size) - 1) // 4))
         self._alpha = 1.0
         self._mode = 'rigid'
-        self._added_anchors = np.empty((0, 2))
-        coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
         if project is None:
+            coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
             coarse = _image_grid(height, width, coarse_step)
-            self._source_point = coarse[coarse.shape[0] // 2, coarse.shape[1] // 2].astype(float)
-            self._target_point = self._source_point.copy()
-            self._initial_points = self._source_point[None, :]
+            center = coarse[coarse.shape[0] // 2, coarse.shape[1] // 2]
+            self._initial_points = np.array([center], dtype=float)
+            self._p = self._initial_points.copy()
+            self._q = self._p.copy()
+            self._locked = np.zeros(len(self._p), dtype=bool)
         else:
             scale = (np.array(self._size) - 1) / (np.array(project.preview_size) - 1)
-            self._source_point = project.p[~project.locked][0] * scale
-            self._target_point = project.q[~project.locked][0] * scale
-            self._added_anchors = project.p[project.locked] * scale
+            self._p = project.p * scale
+            self._q = project.q * scale
+            self._locked = project.locked.copy()
             self._initial_points = project.initial_p * scale
             self._fine_step = max(1, round(project.grid_step * min(scale)))
             self._mode, self._alpha = project.method, project.alpha
 
         self._update_grid()
-        self._point = self._source_point.copy()
         picture = _to_qimage(image)
-        self.left.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
-        self.right.set_document(picture, self._fine_grid, self._point, self._size, self._anchors)
+        self.left.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
+        self.right.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
         if self._gpu_preview is not None:
             self._gpu_preview.hide()
         self.setWindowTitle(f'MLS Desktop — {name}')
@@ -456,7 +481,7 @@ class MLSQtWindow(QWidget):
     def _warm_gpu_preview(self):
         preview = self._gpu_preview
         if preview is not None and self.isVisible() and not preview.isVisible():
-            if not preview.warm_up(self._image, self._coarse_grid, self._anchors, self._source_point):
+            if not preview.warm_up(self._image, self._coarse_grid):
                 self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
 
     @staticmethod
@@ -469,15 +494,13 @@ class MLSQtWindow(QWidget):
 
     def _update_grid(self):
         width, height = self._size
-        self._anchors = np.vstack((self._corners, self._added_anchors))
-        self._source = np.vstack((self._anchors, self._source_point))
-        controls = self._source[4:]
+        self._source = np.vstack((self._corners, self._p))
         coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
-        self._fine_grid = self._grid_with_controls(height, width, self._fine_step, controls)
-        self._coarse_grid = self._grid_with_controls(height, width, coarse_step, controls)
+        self._fine_grid = self._grid_with_controls(height, width, self._fine_step, self._p)
+        self._coarse_grid = self._grid_with_controls(height, width, coarse_step, self._p)
 
     def _update_source_detail(self):
-        self._source_detail.setText(f'{len(self._anchors)} fixed points')
+        self._source_detail.setText(f'{len(self._p)} control points · 4 fixed corners')
 
     def _update_configs(self):
         self._preview_config = _RenderConfig(
@@ -490,32 +513,58 @@ class MLSQtWindow(QWidget):
 
     def _advance_revision(self):
         self._revision += 1
-        self._last_preview_point = None
+        self._last_preview_targets = None
         self._preview.clear_pending()
         self._original.clear_pending()
 
     def _refresh_result(self):
         self._advance_revision()
+        self._active_control = None
         self.right.cancel_drag()
         self._update_configs()
-        self._released_point = self._target_point
         self._full_size_shown = False
-        if np.array_equal(self._source_point, self._target_point):
-            self._show_frame(self._revision, self._target_point, self.left._image, self._fine_grid, '', full_size=True)
+        if np.array_equal(self._p, self._q):
+            self._show_frame(self._revision, self._q, self.left._image, self._fine_grid, '', full_size=True)
         else:
             self._request_final(preview=True)
 
     @pyqtSlot(QPointF)
-    def _add_anchor(self, point):
+    def _add_control(self, point):
         xy = np.rint([point.x(), point.y()])
-        if not np.all((xy > 0) & (xy < np.array(self._size) - 1)) or np.any(np.all(self._source == xy, axis=1)):
+        if not np.all((xy > 0) & (xy < np.array(self._size) - 1)) or np.any(np.all(self._p == xy, axis=1)):
             return
-        self._added_anchors = np.vstack((self._added_anchors, xy))
+        self._p = np.vstack((self._p, xy))
+        self._q = np.vstack((self._q, xy))
+        self._locked = np.append(self._locked, False)
+        self.right.set_controls(np.vstack((self.right._points, xy)), self._locked)
+        self._redraw_controls()
+        self._update_control_grid()
+
+    def _update_control_grid(self):
         self._update_grid()
-        self.left.set_anchors(self._anchors)
+        self.left.set_controls(self._p, self._locked)
         self.left.draw_grid(self._fine_grid)
         self._update_source_detail()
         self._refresh_result()
+
+    def _redraw_controls(self):
+        preview = self._gpu_preview
+        if preview is not None and preview.isVisible():
+            preview.update()
+        else:
+            self.right.update()
+
+    @pyqtSlot(int)
+    def _toggle_lock(self, index):
+        self._locked[index] = not self._locked[index]
+        self._redraw_controls()
+
+    @pyqtSlot()
+    def _reset(self):
+        self._p = self._initial_points.copy()
+        self._q = self._p.copy()
+        self._locked = np.zeros(len(self._p), dtype=bool)
+        self._update_control_grid()
 
     @pyqtSlot()
     def _change_method(self):
@@ -528,23 +577,16 @@ class MLSQtWindow(QWidget):
         if path.suffix.lower() == '.npz':
             project = read_project(path)
             image = self._validate_image(project.image)
-            if (np.count_nonzero(~project.locked) != 1
-                or not np.array_equal(project.p[project.locked], project.q[project.locked])):
-                raise ValueError(
-                    'The project must have one draggable point. All other points must stay at their original positions.'
-                )
-            if len(np.unique(project.p, axis=0)) != len(project.p):
-                raise ValueError('The project contains control points at the same position.')
+            for points in (project.p, project.initial_p):
+                if len(np.unique(points, axis=0)) != len(points):
+                    raise ValueError('The project contains source control points at the same position.')
             self._set_document(image, path.name, project)
         else:
             self._set_document(self._validate_image(read_image(path)), path.name)
 
     def save_project(self, path):
         """保存已松手提交的点位与原图。"""
-        p = np.vstack((self._added_anchors, self._source_point))
-        q = np.vstack((self._added_anchors, self._target_point))
-        locked = np.arange(len(p)) < len(self._added_anchors)
-        project = MLSProject(self._image, self._size, p, q, locked, self._mode,
+        project = MLSProject(self._image, self._size, self._p, self._q, self._locked, self._mode,
                              self._alpha, self._fine_step, self._initial_points)
         write_project(Path(path).expanduser(), project)
 
@@ -594,39 +636,46 @@ class MLSQtWindow(QWidget):
             if label != 'Open' or self._full_size_shown:
                 self._status.setText(f'{label} complete · {path.name}')
 
-    @pyqtSlot()
-    def _start_drag(self):
+    @pyqtSlot(int)
+    def _start_drag(self, index):
         self._advance_revision()
-        self._released_point = None
+        self._active_control = index
         self._export_button.setEnabled(False)
         self._status.setText(self._HINT)
 
     @pyqtSlot(QPointF)
     def _request_preview(self, point):
-        self._submit_preview(np.array([point.x(), point.y()]))
+        targets = self._q.copy()
+        targets[self._active_control] = (point.x(), point.y())
+        self._submit_preview(targets)
 
-    def _submit_preview(self, point):
-        self._last_preview_point = point
-        self._preview.submit(self._revision, point, self._preview_config)
+    def _submit_preview(self, targets):
+        self._last_preview_targets = targets
+        self._preview.submit(self._revision, targets, self._preview_config)
 
     @pyqtSlot(QPointF)
     def _finish_drag(self, point):
-        self._target_point = np.array([point.x(), point.y()])
-        self._released_point = self._target_point
-        point_shown = np.array_equal(self._target_point, self._point)
-        if point_shown:
+        index = self._active_control
+        position = (point.x(), point.y())
+        if self._last_preview_targets is not None or not np.array_equal(position, self.right._points[index]):
+            targets = self._q.copy()
+            targets[index] = position
+            self._q = targets
+        self._active_control = None
+        targets_shown = np.array_equal(self._q, self.right._points)
+        if targets_shown:
             self._preview.clear_pending()
             if self._full_size_shown:
                 self._export_button.setEnabled(True)
                 return
-        self._request_final(preview=not point_shown)
+        self._request_final(preview=not targets_shown)
 
     def _request_final(self, *, preview):
         self._export_button.setEnabled(False)
         self._status.setText('Rendering full-size image…')
         if preview:
-            self._submit_preview(self._target_point)
-        self._original.submit(self._revision, self._target_point, self._original_config)
+            self._submit_preview(self._q)
+        self._original.submit(self._revision, self._q, self._original_config)
 
     @pyqtSlot(str)
     def _disable_gpu_preview(self, reason):
@@ -638,50 +687,52 @@ class MLSQtWindow(QWidget):
         preview.deleteLater()
         self._gpu_preview = None
         self._update_configs()
-        point = self._released_point if self._released_point is not None else self._last_preview_point
-        if point is not None and not (self._full_size_shown and np.array_equal(point, self._point)):
-            self._submit_preview(point)
+        targets = self._q if self._active_control is None else self._last_preview_targets
+        if targets is not None and not (self._full_size_shown and np.array_equal(targets, self.right._points)):
+            self._submit_preview(targets)
         if reason:
             self._result_detail.setToolTip(f'CPU preview · {reason}')
 
-    def _show_frame(self, revision, point, image, grid, reason, *, full_size):
+    def _show_frame(self, revision, targets, image, grid, reason, *, full_size):
         if revision != self._revision:
             return
-        if self._released_point is None:
+        dragging = self._active_control is not None
+        if dragging:
             if full_size:
                 return
         else:
-            if not np.array_equal(point, self._released_point):
+            if not np.array_equal(targets, self._q):
                 return
-            if not full_size and self._full_size_shown and np.array_equal(point, self._point):
+            if not full_size and self._full_size_shown and np.array_equal(targets, self.right._points):
                 return
         if reason:
             if full_size:
                 self._status.setText(f'Full-size rendering failed. {reason}')
-            elif self._released_point is None:
+            elif dragging:
                 self._status.setText(f'Preview failed. {reason}')
             return
         if image is None:
             preview = self._gpu_preview
             if preview is None:
                 return
-            if not preview.set_frame(self._image, self._coarse_grid, grid, self._anchors, point):
+            prior_targets = self.right._points
+            self.right.set_controls(targets, self._locked)
+            if not preview.set_frame(self._image, self._coarse_grid, grid):
+                self.right.set_controls(prior_targets, self._locked)
                 self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
                 return
-            self.right._point = QPointF(*point)
             self._result_detail.setText('GPU preview')
         else:
             if self._gpu_preview is not None:
                 self._gpu_preview.hide()
-            self.right.set_anchors(self._anchors)
-            self.right.set_frame(image, grid, point)
+            self.right.set_controls(targets, self._locked)
+            self.right.set_frame(image, grid)
             render_label = 'Full size' if full_size else 'Preview'
             self._result_detail.setText(f'{image.width()} × {image.height()} · {render_label}')
-        self._point = point
         self._full_size_shown = full_size
         if full_size:
             self._export_button.setEnabled(True)
-        if full_size or self._released_point is None:
+        if full_size or dragging:
             self._status.setText(self._HINT)
 
     @pyqtSlot()

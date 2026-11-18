@@ -154,19 +154,19 @@ class _GLPreview(QOpenGLWidget):
         self._program = None
         self.hide()
 
-    def set_frame(self, source, grid, warped, anchors, point):
-        self._frame = (source, grid, warped, anchors, point)
+    def set_frame(self, source, grid, warped):
+        self._frame = (source, grid, warped)
         self.show()
         if not self._ready or not self.isValid() or self.error:
             return False
         self.update()
         return True
 
-    def warm_up(self, source, grid, anchors, point):
+    def warm_up(self, source, grid):
         if self._source is source and self._grid is grid and self._ready:
             return True
         try:
-            if not self.set_frame(source, grid, grid, anchors, point):
+            if not self.set_frame(source, grid, grid):
                 return False
             if self._source is not source:
                 self.makeCurrent()
@@ -290,9 +290,10 @@ class _GLPreview(QOpenGLWidget):
             self._fail(error)
 
     def _paint_frame(self):
-        source, grid, warped, anchors, point = self._frame
+        source, grid, warped = self._frame
         gl, program = self._gl, self._program
-        rect = self.parentWidget()._image_rect()
+        canvas = self.parentWidget()
+        rect = canvas._image_rect()
         dpr = self.devicePixelRatioF()
         width, height = round(self.width() * dpr), round(self.height() * dpr)
         if width == 0 or height == 0:
@@ -342,25 +343,25 @@ class _GLPreview(QOpenGLWidget):
         gl.glDrawElements(_GL_TRIANGLES, self._triangle_count, _GL_UNSIGNED_INT, None)
         gl.glDisable(_GL_DEPTH_TEST)
 
-        if self.parentWidget()._show_grid:
+        if canvas._show_grid:
             program.setUniformValue('layer', 2)
             self._buffers[3].bind()
             gl.glDrawElements(_GL_LINES, self._line_count, _GL_UNSIGNED_INT, None)
-        self._draw_controls(anchors, point, dpr)
+        self._draw_controls(*canvas._control_groups(), dpr)
         self._vao.release()
         program.release()
         gl.glDisable(_GL_BLEND)
         gl.glDisable(_GL_SCISSOR_TEST)
 
-    def _draw_controls(self, anchors, point, dpr):
+    def _draw_controls(self, fixed, movable, dpr):
         program, gl = self._program, self._gl
-        self._upload(self._buffers[4], np.vstack((anchors, point)).astype(np.float32))
+        self._upload(self._buffers[4], np.vstack((fixed, movable)).astype(np.float32))
         program.setAttributeBuffer(0, _GL_FLOAT, 0, 2)
         program.disableAttributeArray(1)
         program.setUniformValue('point_size', 14.0 * dpr)
         gl.glEnable(_GL_PROGRAM_POINT_SIZE)
         program.setUniformValue('layer', 3)
-        gl.glDrawArrays(_GL_POINTS, 0, len(anchors))
+        gl.glDrawArrays(_GL_POINTS, 0, len(fixed))
         program.setUniformValue('layer', 4)
-        gl.glDrawArrays(_GL_POINTS, len(anchors), 1)
+        gl.glDrawArrays(_GL_POINTS, len(fixed), len(movable))
         gl.glDisable(_GL_PROGRAM_POINT_SIZE)
