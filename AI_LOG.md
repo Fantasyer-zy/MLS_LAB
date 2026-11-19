@@ -2321,3 +2321,9 @@ GPU 拖动在线程中计算细网格顶点，同一组顶点用于图像纹理�
 - 提交时间 2026-11-19T13:20:17+08:00
 - 完整提交 ID e9d49c0334a00a324ec703d7b1986e7c5d7910af
 - 提交说明 Add Qt control point selection and deletion
+
+## Git提交
+
+- 提交时间 2026-11-19T13:20:18+08:00
+- 完整提交 ID 58d32012583fa145ea7988b6514aa73847576674
+- 提交说明 Add Qt preview modes and use the fine grid for GPU dragging
