@@ -220,6 +220,8 @@ class MLSNotebook:
 
     @staticmethod
     def _near_point(event, axes, points):
+        if len(points) == 0:
+            return None
         # 用屏幕像素判断命中，让标记在不同显示缩放下保持可选。
         distances = np.linalg.norm(axes.transData.transform(points) - [event.x, event.y], axis=1)
         nearest = int(distances.argmin())

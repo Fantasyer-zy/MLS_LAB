@@ -2220,3 +2220,39 @@ Reset 读取项目的 `initial_p`，恢复左图和右图的原始像素、初�
 ### 上一轮 GPU 提交状态
 
 `test.png` 的用户实测反馈已记入上一节。当前 Git 索引无法写入，GPU 提交未生成。单独保留的 `build/qt-gpu-preview.patch` 已通过 `git apply --cached --check`，可以在拥有索引写权限的本机终端单独暂存上一轮，保留多控制点改动在工作树。
+
+## Git提交
+
+- 提交时间 2026-11-18T19:01:17+08:00
+- 完整提交 ID 514c034156b95e514d4ce255c7741fbfd854da2a
+- 提交说明 Add OpenGL drag previews to the Qt editor
+
+## Git提交
+
+- 提交时间 2026-11-18T19:01:17+08:00
+- 完整提交 ID be11cbf0b1c604839d472d62c9adc6281ca4d789
+- 提交说明 Support multiple Qt control points and reset
+
+## 2026-11-18 Qt 控制点选择、高亮和删除
+
+### 用户
+
+接下来接着完善交互，可以考虑删除某些点，具体形式可以是我在右图点击某个点的时候，两个图中的这个点高亮，如果拖动就是正常的MLS，如果我点击delete就会触发删除
+
+### 助手（进度）
+
+我会给右图的点加上单击选中、左右同步高亮和 Delete 删除，并验证选中后直接拖动仍能正常触发 MLS。
+
+CPU 和 GPU 预览都验证了左右高亮、拖动、键盘 Delete 和工具栏删除。删到只剩四角后也能保存、重开，再用 Reset 恢复初始点。我会把测试结果和上一轮已落库的两个 commit 一并记入日志。
+
+### 助手
+
+左键单击右图可选中红点或绿色锁定点，源点与目标点在各自坐标用金色圆环高亮，点击空白取消选择。工具栏 Delete 和键盘 Delete 删除选中的一对 `p`、`q`，并移除对应的锁定标记。锁定点可选中和删除，四个固定角独立保留。单击仅更新选中状态，拖动时以鼠标位移启动原有 MLS 流程。删除时更新渲染版本并取消该次拖动，舍弃包含旧点集的结果。
+
+删完全部用户控制点后即显示原图。版本 1 的 `.npz` 支持存储空的当前点集，仍保存初始点集供 Reset 恢复。Notebook 读取同一文件后可以从空点集重新加点。 [Qt 交互](src/qt_ui.py) · [OpenGL 高亮](src/qt_gl.py) · [操作说明](README.md)
+
+### 测试与结果
+
+在 `enve` 中用 `QT_QPA_PLATFORM=offscreen` 运行 `python -B -m unittest discover -s tests -v`。本地 `tests/test_qt_release_preview.py` 新增三项。用 QTest 单击已经移动的目标点，验证两侧选中不同坐标的同一对点、没有提交重绘任务。模拟尚未完成的拖动预览，点击 Delete 后交付旧帧，验证只移除所选点且画布拒绝旧结果。删除最后一个锁定点，保存重开项目并点 Reset，验证四角保留且初始点可恢复。22 项回归测试全部通过。测试目录由 Git 忽略。
+
+以 `QT_QPA_PLATFORM=windows` 运行临时 `python -B -` 脚本，在隐藏窗口通过 QTest 操作 `test.png` 的 CPU 与 GPU 预览、`grid.webp` 的 GPU 预览。三组均检查实际渲染像素中的金色高亮、拖动偏移和配对坐标、右键锁定、按键与按钮删除、四角保留、空点集保存重开以及 Reset 恢复初始状态，全部通过。另在 Notebook 载入基于合成 100 × 80 图像的空点集项目并点击新增源点，通过。`git diff --check` 通过。

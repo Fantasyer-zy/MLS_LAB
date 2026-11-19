@@ -36,6 +36,7 @@ def _to_qimage(image):
 
 class _ImageCanvas(QWidget):
     control_added = pyqtSignal(QPointF)
+    control_selected = pyqtSignal(object)
     lock_toggled = pyqtSignal(int)
     drag_started = pyqtSignal(int)
     point_moved = pyqtSignal(QPointF)
@@ -45,6 +46,8 @@ class _ImageCanvas(QWidget):
         super().__init__()
         self._draggable = draggable
         self._drag_origin = None
+        self._dragging = False
+        self._selected_control = None
         self._show_grid = True
         self.setMinimumSize(185, 235)
         self.setMouseTracking(draggable)
@@ -68,12 +71,17 @@ class _ImageCanvas(QWidget):
 
     def cancel_drag(self):
         self._drag_origin = None
+        self._dragging = False
         if self._draggable:
             self.unsetCursor()
 
     def set_controls(self, points, locked):
         self._points = points
         self._locked = locked
+
+    def selected_point(self):
+        if self._selected_control is not None:
+            return self._points[self._selected_control]
 
     def _control_groups(self):
         fixed = np.vstack((self._corners, self._points[self._locked]))
@@ -155,6 +163,14 @@ class _ImageCanvas(QWidget):
             painter.setBrush(Qt.NoBrush)
             for point in (*self._corners, *self._points):
                 painter.drawEllipse(self._canvas_point(QPointF(*point)), 6, 6)
+        selected = self.selected_point()
+        if selected is not None:
+            center = self._canvas_point(QPointF(*selected))
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor('#4c3213'), 4))
+            painter.drawEllipse(center, 10, 10)
+            painter.setPen(QPen(QColor('#fab423'), 2))
+            painter.drawEllipse(center, 10, 10)
 
     def _hit_control(self, pos):
         nearest = min(
@@ -165,19 +181,20 @@ class _ImageCanvas(QWidget):
         return -nearest[2] if nearest is not None and nearest[0] <= 13 else None
 
     def mousePressEvent(self, event):
-        if self._draggable and self._drag_origin is None and event.button() in (Qt.LeftButton, Qt.RightButton):
+        if self._draggable and self._drag_origin is None and event.button() == Qt.LeftButton:
             index = self._hit_control(event.localPos())
-            if index is not None and (event.button() == Qt.RightButton or not self._locked[index]):
-                if event.button() == Qt.RightButton:
-                    self.lock_toggled.emit(index)
-                else:
-                    scale = self._image_rect().width() / self._width
-                    self._drag_origin = (event.localPos(), QPointF(*self._points[index]), scale)
-                    self.setCursor(Qt.ClosedHandCursor)
-                    self.drag_started.emit(index)
+            self.control_selected.emit(index)
+            if index is not None and not self._locked[index]:
+                scale = self._image_rect().width() / self._width
+                self._drag_origin = (index, event.localPos(), QPointF(*self._points[index]), scale)
+            event.accept()
+        elif self._draggable and self._drag_origin is None and event.button() == Qt.RightButton:
+            index = self._hit_control(event.localPos())
+            if index is not None:
+                self.lock_toggled.emit(index)
                 event.accept()
-                return
-            super().mousePressEvent(event)
+            else:
+                super().mousePressEvent(event)
         elif not self._draggable and event.button() == Qt.LeftButton:
             pos = event.localPos()
             rect = self._image_rect()
@@ -192,16 +209,25 @@ class _ImageCanvas(QWidget):
             super().mousePressEvent(event)
 
     def _drag_position(self, pos):
-        start, anchor, scale = self._drag_origin
+        _, start, anchor, scale = self._drag_origin
         target = anchor + (pos - start) / scale
         return QPointF(
             min(max(target.x(), 0), self._width - 1),
             min(max(target.y(), 0), self._height - 1),
         )
 
+    def _begin_drag(self, pos):
+        index, start, _, _ = self._drag_origin
+        if not self._dragging and pos != start:
+            self._dragging = True
+            self.setCursor(Qt.ClosedHandCursor)
+            self.drag_started.emit(index)
+        return self._dragging
+
     def mouseMoveEvent(self, event):
         if self._drag_origin is not None:
-            self.point_moved.emit(self._drag_position(event.localPos()))
+            if self._begin_drag(event.localPos()):
+                self.point_moved.emit(self._drag_position(event.localPos()))
             event.accept()
         elif self._draggable:
             index = self._hit_control(event.localPos())
@@ -212,10 +238,13 @@ class _ImageCanvas(QWidget):
 
     def mouseReleaseEvent(self, event):
         if self._drag_origin is not None and event.button() == Qt.LeftButton:
-            point = self._drag_position(event.localPos())
-            self._drag_origin = None
+            dragging = self._begin_drag(event.localPos())
+            if dragging:
+                point = self._drag_position(event.localPos())
+            self.cancel_drag()
             self.setCursor(Qt.OpenHandCursor)
-            self.point_released.emit(point)
+            if dragging:
+                self.point_released.emit(point)
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -345,12 +374,15 @@ class MLSQtWindow(QWidget):
         self._open_button = QPushButton('Open…', shortcut='Ctrl+O')
         self._save_button = QPushButton('Save project…', shortcut='Ctrl+S')
         self._export_button = QPushButton('Export PNG…', shortcut='Ctrl+E')
+        self._delete_button = QPushButton('Delete', shortcut='Delete')
+        self._delete_button.setToolTip('Delete the selected pair of control points')
         self._reset_button = QPushButton('Reset')
         self._reset_button.setToolTip('Restore the original image and initial control points')
         self._export_button.setToolTip('Export the current result at the original size')
         files.addWidget(self._open_button)
         files.addWidget(self._save_button)
         files.addWidget(self._export_button)
+        files.addWidget(self._delete_button)
         files.addWidget(self._reset_button)
         files.addWidget(self._file_name, 1)
 
@@ -377,8 +409,8 @@ class MLSQtWindow(QWidget):
         panels = QHBoxLayout()
         panels.setSpacing(12)
         panels.addLayout(self._panel('Original · Click to add a point', self._source_detail, self.left), 1)
-        self.right.setToolTip('Drag red points. Right-click a point to lock or unlock it.')
-        panels.addLayout(self._panel('Result · Drag red points', self._result_detail, self.right), 1)
+        self.right.setToolTip('Click to select, drag red points, or right-click to lock or unlock.')
+        panels.addLayout(self._panel('Result · Select or drag a point', self._result_detail, self.right), 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 10)
@@ -396,11 +428,13 @@ class MLSQtWindow(QWidget):
         self._open_button.clicked.connect(self._choose_open)
         self._save_button.clicked.connect(self._choose_save)
         self._export_button.clicked.connect(self._choose_export)
+        self._delete_button.clicked.connect(self._delete_control)
         self._reset_button.clicked.connect(self._reset)
         self._method.currentIndexChanged.connect(self._change_method)
         self._grid_toggle.toggled.connect(self.left.set_grid_visible)
         self._grid_toggle.toggled.connect(self.right.set_grid_visible)
         self.left.control_added.connect(self._add_control)
+        self.right.control_selected.connect(self._select_control)
         self.right.lock_toggled.connect(self._toggle_lock)
         self.right.drag_started.connect(self._start_drag)
         self.right.point_moved.connect(self._request_preview)
@@ -460,6 +494,7 @@ class MLSQtWindow(QWidget):
         picture = _to_qimage(image)
         self.left.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
         self.right.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
+        self._select_control(None)
         if self._gpu_preview is not None:
             self._gpu_preview.hide()
         self.setWindowTitle(f'MLS Desktop — {name}')
@@ -554,6 +589,25 @@ class MLSQtWindow(QWidget):
         else:
             self.right.update()
 
+    @pyqtSlot(object)
+    def _select_control(self, index):
+        self._selected_control = index
+        self.left._selected_control = self.right._selected_control = index
+        self._delete_button.setEnabled(index is not None)
+        self.left.update()
+        self._redraw_controls()
+
+    @pyqtSlot()
+    def _delete_control(self):
+        index = self._selected_control
+        if index is None:
+            return
+        keep = np.arange(len(self._p)) != index
+        self._p, self._q, self._locked = self._p[keep], self._q[keep], self._locked[keep]
+        self.right.set_controls(self.right._points[keep], self._locked)
+        self._select_control(None)
+        self._update_control_grid()
+
     @pyqtSlot(int)
     def _toggle_lock(self, index):
         self._locked[index] = not self._locked[index]
@@ -564,6 +618,7 @@ class MLSQtWindow(QWidget):
         self._p = self._initial_points.copy()
         self._q = self._p.copy()
         self._locked = np.zeros(len(self._p), dtype=bool)
+        self._select_control(None)
         self._update_control_grid()
 
     @pyqtSlot()

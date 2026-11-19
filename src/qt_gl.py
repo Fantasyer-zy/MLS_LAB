@@ -71,6 +71,13 @@ void main() {
     } else if (layer == 2) {
         float alpha = 148.0 / 255.0;
         color = vec4(vec3(8.0, 126.0, 140.0) / 255.0 * alpha, alpha);
+    } else if (layer == 5) {
+        float radius = length(gl_PointCoord * 2.0 - 1.0);
+        float alpha = smoothstep(0.65, 0.72, radius) * (1.0 - smoothstep(0.96, 1.0, radius));
+        vec3 border = vec3(76.0, 50.0, 19.0) / 255.0;
+        vec3 gold = vec3(250.0, 180.0, 35.0) / 255.0;
+        float highlight = smoothstep(0.73, 0.78, radius) * (1.0 - smoothstep(0.88, 0.93, radius));
+        color = vec4(mix(border, gold, highlight) * alpha, alpha);
     } else {
         vec2 offset = abs(gl_PointCoord * 2.0 - 1.0);
         float radius = layer == 3 ? max(offset.x, offset.y) : length(offset);
@@ -347,15 +354,16 @@ class _GLPreview(QOpenGLWidget):
             program.setUniformValue('layer', 2)
             self._buffers[3].bind()
             gl.glDrawElements(_GL_LINES, self._line_count, _GL_UNSIGNED_INT, None)
-        self._draw_controls(*canvas._control_groups(), dpr)
+        self._draw_controls(*canvas._control_groups(), canvas.selected_point(), dpr)
         self._vao.release()
         program.release()
         gl.glDisable(_GL_BLEND)
         gl.glDisable(_GL_SCISSOR_TEST)
 
-    def _draw_controls(self, fixed, movable, dpr):
+    def _draw_controls(self, fixed, movable, selected, dpr):
         program, gl = self._program, self._gl
-        self._upload(self._buffers[4], np.vstack((fixed, movable)).astype(np.float32))
+        groups = (fixed, movable) if selected is None else (fixed, movable, selected)
+        self._upload(self._buffers[4], np.vstack(groups).astype(np.float32))
         program.setAttributeBuffer(0, _GL_FLOAT, 0, 2)
         program.disableAttributeArray(1)
         program.setUniformValue('point_size', 14.0 * dpr)
@@ -364,4 +372,8 @@ class _GLPreview(QOpenGLWidget):
         gl.glDrawArrays(_GL_POINTS, 0, len(fixed))
         program.setUniformValue('layer', 4)
         gl.glDrawArrays(_GL_POINTS, len(fixed), len(movable))
+        if selected is not None:
+            program.setUniformValue('layer', 5)
+            program.setUniformValue('point_size', 24.0 * dpr)
+            gl.glDrawArrays(_GL_POINTS, len(fixed) + len(movable), 1)
         gl.glDisable(_GL_PROGRAM_POINT_SIZE)

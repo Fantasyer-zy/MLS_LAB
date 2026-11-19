@@ -88,10 +88,12 @@ def read_project(path):
     last_pixel = np.array(size) - 1
     for points in (project.p, project.initial_p):
         if (
-            points.ndim != 2 or points.shape[1] != 2 or len(points) == 0
+            points.ndim != 2 or points.shape[1] != 2
             or not np.all((points > 0) & (points < last_pixel))
         ):
             raise ValueError('Source control points must lie inside the preview.')
+    if len(project.initial_p) == 0:
+        raise ValueError('The project must contain at least one initial control point.')
     if project.q.shape != project.p.shape or not np.all((project.q >= 0) & (project.q <= last_pixel)):
         raise ValueError('The project has invalid target control points.')
     if project.locked.shape != (len(project.p),) or project.locked.dtype != np.bool_:
