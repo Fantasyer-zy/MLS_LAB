@@ -156,6 +156,7 @@ class _GLPreview(QOpenGLWidget):
         self._texture = None
         self._source = None
         self._grid = None
+        self._warped = None
         self._buffers = []
         self._vao = None
         self._program = None
@@ -228,7 +229,7 @@ class _GLPreview(QOpenGLWidget):
             self._program = None
             self.doneCurrent()
         self._buffers.clear()
-        self._texture = self._vao = self._source = self._grid = None
+        self._texture = self._vao = self._source = self._grid = self._warped = None
         self._ready = False
 
     def _fail(self, error):
@@ -272,13 +273,17 @@ class _GLPreview(QOpenGLWidget):
             self._upload(lines, line_indices)
             uv = (grid.reshape(-1, 2) + 0.5) / (np.array(self._source.shape[1::-1]))
             self._upload(texcoords, uv.astype(np.float32))
-            self._grid, self._mask = grid, None
-        mask = _drawable_cells(warped)
-        if not np.array_equal(mask, self._mask):
-            draw_indices = self._triangles[mask]
-            self._upload(triangles, draw_indices)
-            self._triangle_count, self._mask = draw_indices.size, mask
-        self._upload(position, warped.astype(np.float32))
+            self._grid, self._warped, self._mask = grid, None, None
+        if warped is not self._warped:
+            mask = _drawable_cells(warped)
+            if not np.array_equal(mask, self._mask):
+                draw_indices = self._triangles[mask]
+                self._upload(triangles, draw_indices)
+                self._triangle_count, self._mask = draw_indices.size, mask
+            self._upload(position, warped.astype(np.float32))
+            self._warped = warped
+        elif not position.bind():
+            raise RuntimeError('Could not bind the preview position buffer.')
         self._program.setAttributeBuffer(0, _GL_FLOAT, 0, 2)
         self._program.enableAttributeArray(0)
         texcoords.bind()

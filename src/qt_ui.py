@@ -25,6 +25,7 @@ except ImportError:
 
 _DEFAULT_IMAGE = Path(__file__).resolve().parents[1] / 'image' / 'test.png'
 _METHODS = {'affine': 'Affine', 'similarity': 'Similarity', 'rigid': 'Rigid'}
+_CPU_PREVIEW_LIMITS = ((200, 250), (320, 400))
 
 
 def _to_qimage(image):
@@ -306,7 +307,7 @@ class _RenderQueue(QObject):
     """每个分辨率保留一项正在计算和一个最新请求。"""
 
     requested = pyqtSignal(int, object, object)
-    finished = pyqtSignal(int, object, object, object, str)
+    finished = pyqtSignal(int, object, object, object, str, object)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -341,9 +342,10 @@ class _RenderQueue(QObject):
 
     @pyqtSlot(int, object, object, object, str)
     def _complete(self, revision, targets, image, grid, reason):
+        config = self._running[2]
         self._running = None
         if not self._stopped:
-            self.finished.emit(revision, targets, image, grid, reason)
+            self.finished.emit(revision, targets, image, grid, reason, config)
             self._dispatch()
 
     def stop(self):
@@ -392,6 +394,12 @@ class MLSQtWindow(QWidget):
         for method, label in _METHODS.items():
             self._method.addItem(label, method)
         controls.addWidget(self._method)
+        controls.addWidget(QLabel('Preview'))
+        self._preview_mode = QComboBox()
+        self._preview_mode.addItem('GPU', 'gpu')
+        for width, height in _CPU_PREVIEW_LIMITS:
+            self._preview_mode.addItem(f'CPU {width}×{height}', (width, height))
+        controls.addWidget(self._preview_mode)
         self._grid_toggle = QCheckBox('Show grid', checked=True)
         controls.addStretch()
         controls.addWidget(self._grid_toggle)
@@ -399,13 +407,12 @@ class MLSQtWindow(QWidget):
         self.left = _ImageCanvas()
         self.right = _ImageCanvas(draggable=True)
         self._gpu_preview = None
-        if gpu_preview and _GLPreview is not None and QApplication.platformName() not in ('offscreen', 'minimal'):
-            self._gpu_preview = _GLPreview(self.right)
-            self._gpu_preview.failed.connect(self._disable_gpu_preview, Qt.QueuedConnection)
-            overlay = QVBoxLayout(self.right)
-            overlay.setContentsMargins(0, 0, 0, 0)
-            overlay.addWidget(self._gpu_preview)
-            self._grid_toggle.toggled.connect(self._gpu_preview.update)
+        gpu_available = _GLPreview is not None and QApplication.platformName() not in ('offscreen', 'minimal')
+        self._preview_mode.model().item(0).setEnabled(gpu_available)
+        if gpu_available and gpu_preview:
+            self._create_gpu_preview()
+        else:
+            self._preview_mode.setCurrentIndex(1)
         panels = QHBoxLayout()
         panels.setSpacing(12)
         panels.addLayout(self._panel('Original · Click to add a point', self._source_detail, self.left), 1)
@@ -431,6 +438,7 @@ class MLSQtWindow(QWidget):
         self._delete_button.clicked.connect(self._delete_control)
         self._reset_button.clicked.connect(self._reset)
         self._method.currentIndexChanged.connect(self._change_method)
+        self._preview_mode.currentIndexChanged.connect(self._change_preview_mode)
         self._grid_toggle.toggled.connect(self.left.set_grid_visible)
         self._grid_toggle.toggled.connect(self.right.set_grid_visible)
         self.left.control_added.connect(self._add_control)
@@ -467,8 +475,6 @@ class MLSQtWindow(QWidget):
         self._document_name = name
         self._image = image
         self._size = (width, height)
-        scale = min(1, 200 / width, 250 / height)
-        self._preview_size = (max(3, round(width * scale)), max(3, round(height * scale)))
         self._corners = np.array([(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)])
         self._fine_step = min(20, max(1, (min(self._size) - 1) // 4))
         self._alpha = 1.0
@@ -515,9 +521,18 @@ class MLSQtWindow(QWidget):
 
     def _warm_gpu_preview(self):
         preview = self._gpu_preview
-        if preview is not None and self.isVisible() and not preview.isVisible():
-            if not preview.warm_up(self._image, self._coarse_grid):
+        if (self._preview_mode.currentData() == 'gpu' and preview is not None
+                and self.isVisible() and not preview.isVisible()):
+            if not preview.warm_up(self._image, self._fine_grid):
                 self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
+
+    def _create_gpu_preview(self):
+        self._gpu_preview = _GLPreview(self.right)
+        self._gpu_preview.failed.connect(self._disable_gpu_preview, Qt.QueuedConnection)
+        overlay = QVBoxLayout(self.right)
+        overlay.setContentsMargins(0, 0, 0, 0)
+        overlay.addWidget(self._gpu_preview)
+        self._grid_toggle.toggled.connect(self._gpu_preview.update)
 
     @staticmethod
     def _grid_with_controls(height, width, step, controls):
@@ -538,13 +553,40 @@ class MLSQtWindow(QWidget):
         self._source_detail.setText(f'{len(self._p)} control points · 4 fixed corners')
 
     def _update_configs(self):
-        self._preview_config = _RenderConfig(
-            self._image, self._coarse_grid, self._source, self._preview_size, self._mode, self._alpha,
-            vertices_only=self._gpu_preview is not None,
-        )
+        self._update_preview_config()
         self._original_config = _RenderConfig(
             self._image, self._fine_grid, self._source, self._size, self._mode, self._alpha,
         )
+
+    def _update_preview_config(self):
+        mode = self._preview_mode.currentData()
+        gpu = mode == 'gpu'
+        if gpu:
+            grid, size = self._fine_grid, self._size
+        else:
+            scale = min(1, *(limit / side for limit, side in zip(mode, self._size)))
+            grid = self._coarse_grid
+            size = tuple(max(3, round(side * scale)) for side in self._size)
+        self._preview_config = _RenderConfig(
+            self._image, grid, self._source, size, self._mode, self._alpha, vertices_only=gpu,
+        )
+
+    @pyqtSlot()
+    def _change_preview_mode(self):
+        if self._preview_mode.currentData() == 'gpu':
+            if not self._preview_mode.model().item(0).isEnabled():
+                self._preview_mode.setCurrentIndex(1)
+                return
+            if self._gpu_preview is None:
+                self._create_gpu_preview()
+            QTimer.singleShot(0, self._warm_gpu_preview)
+        self._preview.clear_pending()
+        self._update_preview_config()
+        if self._active_control is not None:
+            if self._last_preview_targets is not None:
+                self._submit_preview(self._last_preview_targets)
+        elif not self._full_size_shown or not np.array_equal(self._q, self.right._points):
+            self._submit_preview(self._q)
 
     def _advance_revision(self):
         self._revision += 1
@@ -741,15 +783,14 @@ class MLSQtWindow(QWidget):
         preview.release_resources()
         preview.deleteLater()
         self._gpu_preview = None
-        self._update_configs()
-        targets = self._q if self._active_control is None else self._last_preview_targets
-        if targets is not None and not (self._full_size_shown and np.array_equal(targets, self.right._points)):
-            self._submit_preview(targets)
+        self._preview_mode.model().item(0).setEnabled(False)
+        if self._preview_mode.currentData() == 'gpu':
+            self._preview_mode.setCurrentIndex(1)
         if reason:
             self._result_detail.setToolTip(f'CPU preview · {reason}')
 
-    def _show_frame(self, revision, targets, image, grid, reason, *, full_size):
-        if revision != self._revision:
+    def _show_frame(self, revision, targets, image, grid, reason, config=None, *, full_size):
+        if revision != self._revision or (not full_size and config is not self._preview_config):
             return
         dragging = self._active_control is not None
         if dragging:
@@ -772,7 +813,7 @@ class MLSQtWindow(QWidget):
                 return
             prior_targets = self.right._points
             self.right.set_controls(targets, self._locked)
-            if not preview.set_frame(self._image, self._coarse_grid, grid):
+            if not preview.set_frame(config.image, config.grid, grid):
                 self.right.set_controls(prior_targets, self._locked)
                 self._disable_gpu_preview(preview.error or 'OpenGL context is unavailable.')
                 return
@@ -805,7 +846,7 @@ class MLSQtWindow(QWidget):
 def main():
     parser = argparse.ArgumentParser(description='Qt editor for MLS image deformation')
     parser.add_argument('image', nargs='?', type=Path, default=_DEFAULT_IMAGE, help='Path to an input image')
-    parser.add_argument('--cpu-preview', action='store_true', help='Use the original CPU preview renderer')
+    parser.add_argument('--cpu-preview', action='store_true', help='Start with CPU 200×250 preview')
     args = parser.parse_args()
     app = QApplication([])
     try:
