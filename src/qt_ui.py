@@ -480,10 +480,7 @@ class MLSQtWindow(QWidget):
         self._alpha = 1.0
         self._mode = 'rigid'
         if project is None:
-            coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
-            coarse = _image_grid(height, width, coarse_step)
-            center = coarse[coarse.shape[0] // 2, coarse.shape[1] // 2]
-            self._initial_points = np.array([center], dtype=float)
+            self._initial_points = np.empty((0, 2), dtype=float)
             self._p = self._initial_points.copy()
             self._q = self._p.copy()
             self._locked = np.zeros(len(self._p), dtype=bool)
