@@ -89,7 +89,7 @@ def read_project(path):
     for points in (project.p, project.initial_p):
         if (
             points.ndim != 2 or points.shape[1] != 2
-            or not np.all((points > 0) & (points < last_pixel))
+            or not np.all((points >= 0) & (points <= last_pixel))
         ):
             raise ValueError('Source control points must lie inside the preview.')
     if project.q.shape != project.p.shape or not np.all((project.q >= 0) & (project.q <= last_pixel)):

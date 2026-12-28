@@ -13,7 +13,6 @@ from PyQt5.QtWidgets import (
     QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .mls import _PreparedRigidDrag
 from .project_io import MLSProject, read_image, read_project, write_png, write_project
 from .warp import _MLSGridCache, _deform_grid, _image_grid, _render_grid
 
@@ -63,10 +62,9 @@ class _ImageCanvas(QWidget):
         painter.end()
         self._transparent_background = QBrush(checker)
 
-    def set_document(self, image, grid, coordinate_size, corners, points, locked):
+    def set_document(self, image, grid, coordinate_size, points, locked):
         self._width, self._height = coordinate_size
         self.cancel_drag()
-        self._corners = corners
         self.set_controls(points, locked)
         self.set_frame(image, grid)
 
@@ -85,8 +83,7 @@ class _ImageCanvas(QWidget):
             return self._points[self._selected_control]
 
     def _control_groups(self):
-        fixed = np.vstack((self._corners, self._points[self._locked]))
-        return fixed, self._points[~self._locked]
+        return self._points[self._locked], self._points[~self._locked]
 
     def set_grid_visible(self, visible):
         self._show_grid = visible
@@ -162,7 +159,7 @@ class _ImageCanvas(QWidget):
         else:
             painter.setPen(QPen(QColor('#1462c9'), 2))
             painter.setBrush(Qt.NoBrush)
-            for point in (*self._corners, *self._points):
+            for point in self._points:
                 painter.drawEllipse(self._canvas_point(QPointF(*point)), 6, 6)
         selected = self.selected_point()
         if selected is not None:
@@ -268,7 +265,6 @@ class _MLSRenderer(QObject):
     def __init__(self):
         super().__init__()
         self._config = None
-        self._prepared = None
         self._cache = None
 
     @pyqtSlot(int, object, object)
@@ -277,19 +273,13 @@ class _MLSRenderer(QObject):
             if config is not self._config:
                 previous = self._config
                 if (previous is None or previous.grid is not config.grid
-                    or previous.source is not config.source or previous.alpha != config.alpha):
-                    self._prepared = None
+                        or previous.source is not config.source or previous.alpha != config.alpha):
                     self._cache = _MLSGridCache()
                 self._config = config
-            if config.method == 'rigid' and len(targets) == 1:
-                if self._prepared is None:
-                    self._prepared = _PreparedRigidDrag(config.grid, config.source, config.alpha)
-                warped = self._prepared.deform(targets[0])
-            else:
-                target = np.vstack((config.source[:4], targets))
-                warped = _deform_grid(
-                    config.grid, config.source, target, config.method, config.alpha, cache=self._cache,
-                )
+            # 只有用户设置的对应点参与拟合，锁定点仍按当前位置约束变形。
+            warped = _deform_grid(
+                config.grid, config.source, targets, config.method, config.alpha, cache=self._cache,
+            )
             result = None
             if not config.vertices_only:
                 scale = (np.array(config.output_size) - 1) / config.grid[-1, -1]
@@ -475,7 +465,6 @@ class MLSQtWindow(QWidget):
         self._document_name = name
         self._image = image
         self._size = (width, height)
-        self._corners = np.array([(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)])
         self._fine_step = min(20, max(1, (min(self._size) - 1) // 4))
         self._alpha = 1.0
         self._mode = 'rigid'
@@ -495,8 +484,8 @@ class MLSQtWindow(QWidget):
 
         self._update_grid()
         picture = _to_qimage(image)
-        self.left.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
-        self.right.set_document(picture, self._fine_grid, self._size, self._corners, self._p, self._locked)
+        self.left.set_document(picture, self._fine_grid, self._size, self._p, self._locked)
+        self.right.set_document(picture, self._fine_grid, self._size, self._p, self._locked)
         self._select_control(None)
         if self._gpu_preview is not None:
             self._gpu_preview.hide()
@@ -541,13 +530,13 @@ class MLSQtWindow(QWidget):
 
     def _update_grid(self):
         width, height = self._size
-        self._source = np.vstack((self._corners, self._p))
+        self._source = self._p.copy()
         coarse_step = min(2 * self._fine_step, (min(self._size) - 1) // 2)
         self._fine_grid = self._grid_with_controls(height, width, self._fine_step, self._p)
         self._coarse_grid = self._grid_with_controls(height, width, coarse_step, self._p)
 
     def _update_source_detail(self):
-        self._source_detail.setText(f'{len(self._p)} control points · 4 fixed corners')
+        self._source_detail.setText(f'{len(self._p)} control points · {self._locked.sum()} locked')
 
     def _update_configs(self):
         self._update_preview_config()
@@ -591,21 +580,33 @@ class MLSQtWindow(QWidget):
         self._preview.clear_pending()
         self._original.clear_pending()
 
+    def _fit_hint(self):
+        if self._mode == 'affine':
+            if len(self._p) < 3 or np.linalg.matrix_rank(self._p - self._p[0]) < 2:
+                return 'Affine MLS needs at least 3 non-collinear points.'
+        elif len(self._p) < 2:
+            return 'Add at least 2 distinct points to deform the image.'
+        return ''
+
     def _refresh_result(self):
         self._advance_revision()
         self._active_control = None
         self.right.cancel_drag()
         self._update_configs()
         self._full_size_shown = False
-        if np.array_equal(self._p, self._q):
+        self._fit_message = self._fit_hint()
+        if self._fit_message or np.array_equal(self._p, self._q):
             self._show_frame(self._revision, self._q, self.left._image, self._fine_grid, '', full_size=True)
+            if self._fit_message:
+                self._status.setText(self._fit_message)
+                self._export_button.setEnabled(np.array_equal(self._p, self._q))
         else:
             self._request_final(preview=True)
 
     @pyqtSlot(QPointF)
     def _add_control(self, point):
         xy = np.rint([point.x(), point.y()])
-        if not np.all((xy > 0) & (xy < np.array(self._size) - 1)) or np.any(np.all(self._p == xy, axis=1)):
+        if not np.all((xy >= 0) & (xy <= np.array(self._size) - 1)) or np.any(np.all(self._p == xy, axis=1)):
             return
         self._p = np.vstack((self._p, xy))
         self._q = np.vstack((self._q, xy))
@@ -650,6 +651,7 @@ class MLSQtWindow(QWidget):
     @pyqtSlot(int)
     def _toggle_lock(self, index):
         self._locked[index] = not self._locked[index]
+        self._update_source_detail()
         self._redraw_controls()
 
     @pyqtSlot()
@@ -727,11 +729,15 @@ class MLSQtWindow(QWidget):
         except (OSError, TypeError, ValueError) as error:
             self._status.setText(f'{label} failed. {error}')
         else:
-            if label != 'Open' or self._full_size_shown:
+            if label != 'Open' or (self._full_size_shown and not self._fit_message):
                 self._status.setText(f'{label} complete · {path.name}')
 
     @pyqtSlot(int)
     def _start_drag(self, index):
+        if self._fit_message:
+            self._status.setText(self._fit_message)
+            self.right.cancel_drag()
+            return
         self._advance_revision()
         self._active_control = index
         self._export_button.setEnabled(False)
@@ -744,6 +750,8 @@ class MLSQtWindow(QWidget):
         self._submit_preview(targets)
 
     def _submit_preview(self, targets):
+        if self._fit_message:
+            return
         self._last_preview_targets = targets
         self._preview.submit(self._revision, targets, self._preview_config)
 
