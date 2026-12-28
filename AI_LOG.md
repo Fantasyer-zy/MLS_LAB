@@ -1,5 +1,7 @@
 ## 2026-11-16 初始项目结构
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 这是一个实现基于移动最小二乘（MLS）的二维图像变形，文件夹literature是对应的论文，AGENTS.md中是关于AI_LOG的记录规则，这一轮对话你需要先阅读一下当前的初始项目结构
@@ -21,6 +23,8 @@
 本轮问答已按 `AGENTS.md` 追加到 [AI_LOG.md](AI_LOG.md)。
 
 ## 2026-11-16 MLS 论文中原始控制点和目标点的关系
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -48,6 +52,8 @@
 
 ## 2026-11-16 MLS 控制点的选择
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 论文中的控制点是哪里都可以吗，就比如我想要让手腕变形，我自己就能在手腕那里选一个点拖动
@@ -67,6 +73,8 @@
 
 ## 2026-11-16 MLS 网格变形与 RGB 采样
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 回答我以下几个问题
@@ -77,6 +85,8 @@
 ### 助手（进度）
 
 我会核对论文里网格变形和图像渲染的做法，再用一个小例子说明变形后的像素怎样取到 RGB。
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -110,6 +120,8 @@ MLS 的 $f(x,y)$ 输入坐标，输出变形后的坐标。你可以对原图逐
 
 ## 2026-11-16 MLS 网格斜边与像素覆盖
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 由于变形后的网格的形状是不规则的，那么网格里面的真的是整数个色快吗，我的意思是，万一在边缘上有很多半个色块的情况该怎么办
@@ -131,6 +143,8 @@ MLS 的 $f(x,y)$ 输入坐标，输出变形后的坐标。你可以对原图逐
 
 ## 2026-11-16 MLS 边缘像素的写入
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 那这样的话，回来填充色色块儿的时候是直接将这个整个像素格都这样填充吗，还是说只将被网格覆盖的部分填充这个颜色
@@ -150,6 +164,8 @@ MLS 的 $f(x,y)$ 输入坐标，输出变形后的坐标。你可以对原图逐
 
 ## 2026-11-16 MLS 多个网格单元经过同一像素
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 如果一个像素格同时被多个网格单元穿过，那么到底应该由哪个网格单元负责填充？
@@ -168,6 +184,8 @@ MLS 的 $f(x,y)$ 输入坐标，输出变形后的坐标。你可以对原图逐
 如果**同一个采样点**同时落在多个单元的内部，那些单元就在这里发生了重叠。此时可以用约定的绘制顺序，取最上层单元的颜色。
 
 ## 2026-11-16 MLS 论文中的双线性插值
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -227,6 +245,8 @@ $$
 
 ## 2026-11-16 从变形后的像素坐标反求原图坐标
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 最终生成图像时，我们需要从变形后的图像出发，反向找到原图中的对应位置，再采样 RGB 颜色，如果是这样，具体怎么从变形后的像素坐标求出原图坐标？？
@@ -280,6 +300,8 @@ $$
 因此，**输出像素 $(4,5)$ 的颜色要从原图的 $(1.5,2.5)$ 处采样**。若原格左上角是 $(x_0,y_0)$、宽 $w$、高 $h$，第 3 步就用 $(x_0+sw,\ y_0+th)$。
 
 ## 2026-11-16 用牛顿迭代反解双线性网格
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -374,6 +396,8 @@ ds, dt = np.linalg.solve(J, r)
 `column_stack` 把两个向量按列排成矩阵。`solve` 解出两个修正量并分别赋给 `ds` 和 `dt`，然后就可以更新 `s` 和 `t`。
 
 ## 2026-11-16 第 2 节和第 2.1 节的仿射 MLS 正向映射
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -474,6 +498,8 @@ $$
 
 ## 2026-11-16 实现仿射 MLS 核心函数
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我当前已经在目录中导入了image，其中有一个照片，我们前期的代码先用run.ipynb跑，我已经写完了open image的部分，接下来先完成MLS的核心代码，根据论文2.1部分，我们需要求出l_v(x)=(x-p_star)M + q_star，其中M=（sum(p^hat^T*weight*p^hat）)* sum(weight*p^hat^T*q^hat)，具体形式可以封装成一个函数MLS(p,q,v,alpha)，先做代码改动，不要直接git，等我检查完并确认再git
@@ -510,6 +536,8 @@ MLS(p, q, [0.5, 0.5], alpha=1)  # array([0.5, 0.7])
 
 ## 2026-11-16 仿射 MLS 测试及公式注释
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 用几个点测试一下，测试代码可以写在run.ipynb中，检查本阶段修改，运行测试，完成Git提交。
@@ -521,6 +549,8 @@ MLS(p, q, [0.5, 0.5], alpha=1)  # array([0.5, 0.7])
 磁盘上的 `run.ipynb` 仍是空文件。我会用现有的 `image/test.png` 加一格预览，再测试三个能手算复核的查询点，以及控制点命中、恒等、平移和已知仿射变换。
 
 三个查询点的结果都和手算一致，控制点及仿射性质测试也通过了。Git 在暂存时遇到写权限限制，无法创建 `.git/index.lock`。
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -562,6 +592,8 @@ if ($LASTEXITCODE -eq 0) {
 
 ## 2026-11-16 仿射 MLS 提交确认
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 测试结果正常，请完成git，把提交时间、完整版本号和提交说明记录到AI_LOG.md
@@ -598,6 +630,8 @@ Add-Content -LiteralPath AI_LOG.md -Encoding utf8 -Value (@('', '## 仿射 MLS �
 
 ## 2026-11-16 修复 AI_LOG 乱码并补记代码改动对话
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 AI_LOG中出现了解码错误，另外，如果本轮出现的代码改动，不是只将git记录写进AI_LOG，对话也要写进AI_LOG
@@ -615,6 +649,8 @@ AI_LOG中出现了解码错误，另外，如果本轮出现的代码改动，�
 已补齐本阶段实现、测试、公式注释和提交确认的对话。旧记录逐字节保留，文件通过严格 UTF-8 校验。
 
 ## 2026-11-16 实现相似 MLS 正向映射
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -645,6 +681,8 @@ v_new = MLS_SIMI(p, q, v, alpha=1)
 本轮对话已追加到 [AI_LOG.md](AI_LOG.md)。
 
 ## 2026-11-16 刚性 MLS 两个模长的关系
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -693,6 +731,8 @@ $\mu_r$ 对这次局部拟合是一个标量。换一个 $v$，权重会变，$\
 
 ## 2026-11-16 实现刚性 MLS 正向映射并测试
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 这样相比与MLS_SIMI，MLS_RIG应该只需要考虑计算向量f_r(v)以及mu_r的计算其他的weight和A与实验二接近，仿照MLS_SIMI实现SIMI_RIG,其中mu_r的公式如截图所示。另外要求你可以将截图也写进AI_LOG，可以新建一个reference文件夹单独存放这些截图。另外，我发现上一轮代码改动，也就是编写MLS_SIMI的对话日志在AI_LOG中丢失，注意补上去。这一轮先不用git，编写完之后选取几个点进行测试，并给我汇报具体测试形式和测试结果
@@ -700,6 +740,8 @@ $\mu_r$ 对这次局部拟合是一个标量。换一个 $v$，权重会变，$\
 ### 助手（进度）
 
 我会先检查 `MLS_SIMI` 和日志的现状，再按论文第 2.3 节实现 `SIMI_RIG`。公式截图会放进 `reference/`，最后用几组带预期坐标的测试核对结果。
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -721,6 +763,8 @@ $\mu_r$ 对这次局部拟合是一个标量。换一个 $v$，权重会变，$\
 
 That approval request is no longer active. Please retry the action if you still want ChatGPT to continue with it.
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 继续
@@ -734,6 +778,8 @@ That approval request is no longer active. Please retry the action if you still 
 ### 助手
 
 That approval request is no longer active. Please retry the action if you still want ChatGPT to continue with it.
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -762,6 +808,8 @@ Notebook 的五个代码单元已逐格通过。三组旋转加平移的坐标�
 已补回 `MLS_SIMI` 对话并记录本轮实现与测试。原附件未能取回，日志中嵌入的是仓库论文里同一组公式的截图。本轮未暂存、未提交。
 
 ## 2026-11-16 确认提交相似与刚性 MLS
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -799,6 +847,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-16 补记相似与刚性 MLS 提交
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 已经commit完成，把AI_LOG更新一下
@@ -818,6 +868,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 - 提交说明 Implement similarity and rigid MLS forward mappings
 
 ## 2026-11-16 RGB 双线性取样及 MLS 联合验证
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -846,6 +898,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-16 用 test.png 验证整图变形
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 这个验证能不能用test.png来试一下效果
@@ -869,6 +923,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 预览尺寸为 `410 × 512`，网格为 `24 × 30`。每个输出像素都通过牛顿反解回到原图坐标，再调用 `get_rgb` 取色。三种结果均无未填充像素，恒等变换与输入预览逐像素一致。可在 [run.ipynb](run.ipynb) 的「用 test.png 验证整图变形」单元复跑。
 
 ## 2026-11-16 排查 Notebook 的导入错误与未定义名称
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -898,6 +954,8 @@ VS Code 的 Jupyter 日志里有两类报错。导入失败时，内核已定位
 在 VS Code 里对 `run.ipynb` 执行「重启内核」，再点「全部运行」。使用原来的 `enve` 环境（Python 3.9.21）。我用同一解释器的新 IPython 进程按序跑通了全部 9 个代码单元。诊断仅更新了日志。
 
 ## 2026-11-16 确认提交 RGB 取样与整图预览
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -939,6 +997,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-16 封装 MLS 整图变形流程
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 notebook上面那个流程已经跑通，接下来把notebook中的流程封装到src/，输入图片、两组控制点、变形类型、alpha和网格步长，复用已有的 MLS、牛顿反解和 RGB 采样，nb中暂时不改动
@@ -962,6 +1022,8 @@ result = warp_image(image, p, q, transform_type="rigid", alpha=1, grid_step=16)
 返回与输入同尺寸、同 dtype 的 NumPy 图像。网格末端对齐到图像边缘，画布内未覆盖像素填黑。以 `test.png` 的 205×256 预览、8 像素网格步长和同一组控制点验证，三种输出均与原 Notebook 渲染函数逐像素一致。另验证了恒等、平移、镜像、小数取样和翻折报错。`run.ipynb` 原样保留。
 
 ## 2026-11-16 用 test.png 原图验证 warp_image
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -987,6 +1049,8 @@ result = warp_image(image, p, q, transform_type="rigid", alpha=1, grid_step=16)
 四项输出的数组形状均为 `(1402, 1122, 3)`，dtype 均为 `uint8`，四边像素与原图一致。每项均对全部 1,573,044 个输出像素完成取样。三种拖动结果彼此可区分。这组控制点和参数下，恒等与非恒等变形结果均符合预期。
 
 ## 2026-11-16 Notebook 双画布交互验证
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1017,6 +1081,8 @@ result = warp_image(image, p, q, transform_type="rigid", alpha=1, grid_step=16)
 7. 大幅拖动至网格翻折，状态提示失败，图像和控制点回到上一次有效状态。
 
 ## 2026-11-16 分析 MLS 渲染耗时与拖动微调
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1052,6 +1118,8 @@ result = warp_image(image, p, q, transform_type="rigid", alpha=1, grid_step=16)
 本轮只做了分析和计时，未改动文件。
 
 ## 2026-11-16 确认提交整图变形和 Notebook 交互
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1093,6 +1161,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-16 区分原位单击与控制点微调
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来修正拖动的问题，需要区分单击选点和小幅拖动，用原位单击、横移 0.8 像素、正常拖动三个例子验证
@@ -1117,6 +1187,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-16 补记拖动判定修复提交
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我已经验证过并git上去，将git日志更新进AI_LOG
@@ -1124,6 +1196,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 ### 助手（进度）
 
 我会从 Git 读取这次拖动修复的提交信息，核对 `AI_LOG.md` 后按现有格式补进去。
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1140,6 +1214,8 @@ continue
 - 提交说明 fix drag or click issue
 
 ## 2026-11-16 保存、载入 MLS 项目与导出 PNG
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1165,6 +1241,8 @@ continue
 
 ## 2026-11-17 排查蓝色网格图的变形失败与导出颜色
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我在image中导入了一个蓝色网格图来做测试，运行run.ipynb实测的时候发现以下几个问题：
@@ -1188,6 +1266,8 @@ continue
 
 ## 2026-11-17 允许局部网格翻折后继续渲染
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 先查看最新的AI_LOG，关于第一个问题，也就是出现变形错误的问题，我们旧项目那个并没有加这个单独的禁止，我觉得出现翻折也没问题
@@ -1199,6 +1279,8 @@ continue
 用 `grid.webp` 复测刚性模式下末尾控制点的 `(16, -12)` 像素位移。改动前在第 6 行第 19 列报错，改动后通过 Notebook 鼠标回调验证了控制点提交和结果图更新，并成功导出 `960 × 600` PNG。小网格测试覆盖了局部反向、翻折、退化、反解失败及三种模式的恒等和平移。
 
 ## 2026-11-17 网格局部翻折时继续渲染
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1219,6 +1301,8 @@ continue
 用 `grid.webp` 的当前 Notebook 入口和刚性模式复测。原先会导致第 6 行、第 19 列格子内部翻折的拖动 `(16, -12)` 仍会产生该局部翻折。松手后控制点现在保留在 `(239.054, 76.451)`，状态显示「变形完成」，预览有 47,522 个像素改变。项目保存后载入可恢复同一控制点和逐像素一致的预览。`960 × 600` 的 PNG 导出成功，变形后有 197,372 个像素改变，四边与原图一致。
 
 ## 2026-11-17 确认提交项目读写与 Grid 实测
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1261,6 +1345,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-17 保留透明素材的 RGBA 通道
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来考虑透明度的问题，我导入的原图grid.webp是RGBA，读图后的会convert成RGB，这会让透明背景变黑、半透明蓝线变深，我倾向于让透明素材导出时保留透明度
@@ -1283,6 +1369,8 @@ if (-not $mlsLogText.Contains("- 完整提交 ID $($mlsCommit[1])")) {
 
 ## 2026-11-17 排查导出实测文件的透明度
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我刚才实测的过程中并没有保留原来的透明度，output中的webp是实测结果，这是什么问题
@@ -1303,6 +1391,8 @@ VS Code 日志显示当日 13:12:54 内核已重启，实测导出文件写于 1
 
 ## 2026-11-17 补全 AI_LOG 中的用户原文
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 中间补充一下，刚才检查AI_LOG的过程中发现你把部分用户的输入给节选了，这部分要保留完整，这一轮更新一下AI_LOG
@@ -1318,6 +1408,8 @@ VS Code 日志显示当日 13:12:54 内核已重启，实测导出文件写于 1
 已更新 [AI_LOG.md](AI_LOG.md)。恢复了「允许局部网格翻折」一节的用户原文，按原文恢复了刚性变换提问里的公式写法，并补记了此前漏掉的 `continue`。本轮留言也已完整写入。
 
 ## 2026-11-17 RGBA 透明度复测
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1384,6 +1476,8 @@ if (-not $mlsRgbaLogText.Contains("- 完整提交 ID $($mlsRgbaCommit[1])")) {
 
 ## 2026-11-17 MLS 实时预览加速计划
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 截至目前，核心核心代码基本已经跑通了，但是实际体验上还需要很多优化，我们之前提到过，当前我们每次拖动之后都会进行一次完整的计算和取样，这样会导致很长的延迟，导致我们无法做到实时渲染，如果要实现加速有没有什么好的建议，这一轮先做plan不改动代码
@@ -1411,6 +1505,8 @@ if (-not $mlsRgbaLogText.Contains("- 完整提交 ID $($mlsRgbaCommit[1])")) {
 本轮完成方案并记录，未实施代码改动或新增性能测量。
 
 ## 2026-11-17 MLS 拖动延迟实测
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1458,6 +1554,8 @@ if (-not $mlsRgbaLogText.Contains("- 完整提交 ID $($mlsRgbaCommit[1])")) {
 
 ## 2026-11-17 MLS 网格顶点预计算与缓存验证
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 论文提到过，很多计算都可以提前计算并复用，所以我们能不能引入类似于缓存的机制
@@ -1494,6 +1592,8 @@ if (-not $mlsRgbaLogText.Contains("- 完整提交 ID $($mlsRgbaCommit[1])")) {
 按上一轮实测，顶点映射占当前变形耗时约 18%–21%，预计算能显著减少这一段。要实现跟手预览，仍需降低逐格覆盖与牛顿反解的开销。此次验证只使用内存原型，项目代码和 Notebook 未改动。
 
 ## 2026-11-17 接入 MLS 缓存并复测完整链路
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1544,6 +1644,8 @@ Notebook 会话现在按原控制点 `p`（含固定边界点）、查询网格�
 暖缓存阶段，松手到内核生成帧的中位数分别减少约 20% 和 21%。剖析结果显示剩余时间主要花在牛顿反解与逐格覆盖、写回，原尺寸导出也以牛顿反解为最大单项。预计算状态存于 Notebook 会话内存，项目文件继续保存图像和编辑状态。
 
 ## 2026-11-17 暖缓存网格预览与行列式反解原型
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1628,6 +1730,8 @@ coordinates[..., 1] += (j_s[..., 0] * ry - rx * j_s[..., 1]) / det
 
 ## 2026-11-17 编译网格循环原型与整格提交验证
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我想进一步减少每个网格生成坐标数组、掩码和取样中间数组的开销，可以考虑把包围盒内的像素筛选、牛顿反解、双线性取色和写回放进同一段循环，因为每个格子要等候选像素全部反解成功后再提交颜色，这样某个像素反解失败时，整格仍能跳过，后面的格子也可以填这些位置，重叠区域沿用先成功写入的颜色？？
@@ -1667,6 +1771,8 @@ coordinates[..., 1] += (j_s[..., 0] * ry - rx * j_s[..., 1]) / det
 
 ## 2026-11-17 接入原生网格渲染并回归
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 可以，就按照这套方案改动代码，并进行验证测试
@@ -1703,6 +1809,8 @@ coordinates[..., 1] += (j_s[..., 0] * ry - rx * j_s[..., 1]) / det
 本轮测试在工作区完成。源码和测试已写入项目，当前没有新增 Git 提交。
 
 ## 2026-11-17 用户实测确认 MLS 性能优化
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1754,6 +1862,8 @@ if (-not $mlsPerformanceLog.Contains("- 完整提交 ID $($mlsPerformanceCommit[
 
 ## 2026-11-17 Qt 刚性 MLS 双栏网格演示
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 为了方便实际上的交互，接下来我想做一个Qt窗口，左边显示原图，右边显示变形图，先用刚性模式和一个可拖动的控制点，复用现有src中的核心代码，我的想法是，我们可以像论文中呈现的示例那样，同时增加一个draw_grid，以image/test.image为例，这张测试图在视觉上并没有像grid.webp那样的网格，我们可以将最开始切分的网格呈现在图上，这样实时拖动的时候也能同时看到网格的变化，这样方便对照论文中的算法
@@ -1777,6 +1887,8 @@ Qt 复用现有图像读取、预览缩放、边界点、MLS 缓存及逐格渲�
 原 Notebook 的 10 个代码单元和原生渲染的 7 项回归测试通过，Qt 命令行帮助可运行。此节是新演示代码和测试记录，当前没有新增 Git 提交。
 
 ## 2026-11-17 Qt 浅蓝网格与拖动分辨率切换
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1804,6 +1916,8 @@ Qt 复用现有图像读取、预览缩放、边界点、MLS 缓存及逐格渲�
 | 150 × 188，低分辨率预览 | 5.19 | 5.67 | 5.92 | 0 / 60 |
 
 ## 2026-11-18 Qt 原图坐标与粗细网格分级渲染
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1841,6 +1955,8 @@ Qt 拖动使用步长 40、上限 `200 × 250` 的粗网格，松手使用步长
 编译得到的新扩展已放入项目的 `src`，旧扩展移至构建目录，正在打开的旧窗口未关闭。重新启动 Qt 后会加载新版。
 
 ## 2026-11-18 Qt 刚性 MLS 单控制点紧凑缓存
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1882,6 +1998,8 @@ Qt 两套刚性网格共用一组控制点，其中只有一个点移动。将�
 
 ## 2026-11-18 Qt 默认改用四角固定点
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 当前刚开始你默认固定了很多的固定点，这会导致拖动的时候的效果并不好，可以仅设置四个默认固定点分别在四个角即可
@@ -1899,6 +2017,8 @@ Qt 默认只固定原图的四个角。拖动预览和松手后的原尺寸渲�
 验证时通过 Qt 离屏鼠标事件提交拖动及松手，检查两条队列均收到四个原图像素角点与一个拖动点。以相同鼠标结束位置对比旧版边缘固定方案，木偶图 200 × 250 预览的 126 个非角边缘顶点及 1122 × 1402 最终图的 252 个非角边缘顶点均发生位移，最大约为 121.15 个原图像素。透明网格图的粗、细网格分别有 74、152 个边缘顶点移动，最终 QImage 保留 Alpha 通道。 [Qt 实现](src/qt_ui.py) · [运行说明](README.md)
 
 ## 2026-11-18 汇总 Qt 交互与刚性 MLS 优化
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -1961,6 +2081,8 @@ git --no-optional-locks status --short --branch
 
 ## 2026-11-18 Qt 快速松手后先显示最终点位的预览
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来再处理一下快速拖动松手后的停顿，目前低分辨率的结果一旦在松手后返回就会被丢掉，所以有时候明明已经算出了最终位置的预览，画面还是要等高清结果才更新，导致实际上的交互拖动体验并不好，视觉呈现上也并不好
@@ -1986,6 +2108,8 @@ git --no-optional-locks status --short --branch
 
 ## 2026-11-18 Qt 编辑器文件操作、变换切换与固定点
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来先考虑完善qt窗口，加上基本的交互按钮和接口，比如open,save,export，三种变换的切换，点击左边图添加固定点，可以对照一下以下的规划，另外可以考虑优化一下视觉呈现，当前的窗口有点怪。
@@ -2010,6 +2134,8 @@ Qt 编辑器增加打开图像或项目、保存 `.npz` 和导出原尺寸 PNG�
 
 ## 2026-11-18 本地测试目录和测试说明要求
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 有一个问题，检查代码的时候发现你私自新建了一个test文件夹，我看代码是在测试qt和拖动的，给你提出一下要求：test部分不要污染仓库，请补充到gitignore，如果以后新建test，请说明test的具体测试方式以及测试的条目
@@ -2032,6 +2158,8 @@ Qt 拖动测试使用 PyQt5 离屏窗口和 NumPy 生成的 `220 × 260` RGB 图
 6. 切换变换方式时，保留松手点位并过滤旧方法的结果。
 
 ## 2026-11-18 汇总 Qt 编辑器和本地测试规则
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -2108,6 +2236,8 @@ git --no-optional-locks status --short --branch
 
 ## 2026-11-18 实时拖动耗时复测与 GPU 方案评估
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来主要针对实时交互上进行优化，当前由于延迟问题并不能做到实际拖动的过程中就实现实时得渲染，我觉得这部分可以考虑使用gpu加速，因为中间的过程主要涉及到矩阵上的计算，可以考虑引入gpu（这一轮不改动代码）
@@ -2140,6 +2270,8 @@ git --no-optional-locks status --short --branch
 参考资料。[Qt 5 的 QOpenGLWidget](https://codebrowser.dev/qt5/qtbase/src/widgets/kernel/qopenglwidget.cpp.html) · [Khronos GLSL 插值](https://wikis.khronos.org/opengl/Type_Qualifier_%28GLSL%29) · [OpenGL 读回同步](https://wikis.khronos.org/opengl/Memory_Model) · [NVIDIA 数据传输建议](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device)
 
 ## 2026-11-18 Qt 拖动预览的 OpenGL 光栅化
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -2178,6 +2310,8 @@ Qt 右图拖动使用 OpenGL 3.3 预览。后台沿用三种 MLS 的 CPU 顶点�
 
 ## 2026-11-18 用户实测 GPU 拖动预览与提交准备
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我用test.png实测的效果确实延迟少了很多，将这部分改动git并写进AI_LOG
@@ -2193,6 +2327,8 @@ Qt 右图拖动使用 OpenGL 3.3 预览。后台沿用三种 MLS 的 CPU 顶点�
 GPU 提交范围为 `src/qt_gl.py`、`src/qt_ui.py`、`src/warp.py`、`README.md` 和本日志。Notebook 差异仅为运行输出及执行计数。执行 `git add` 时无法创建 `.git/index.lock`，返回 `Permission denied`，因此没有生成提交。单独快照为 `build/qt-gpu-preview.patch`，在可写 Git 索引的项目终端中用 `git apply --cached build/qt-gpu-preview.patch` 可暂存 GPU 改动，后续工作树里的多点交互可继续保留。
 
 ## 2026-11-18 Qt 多控制点、右键锁定与 Reset
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -2235,6 +2371,8 @@ Reset 读取项目的 `initial_p`，恢复左图和右图的原始像素、初�
 
 ## 2026-11-18 Qt 控制点选择、高亮和删除
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 接下来接着完善交互，可以考虑删除某些点，具体形式可以是我在右图点击某个点的时候，两个图中的这个点高亮，如果拖动就是正常的MLS，如果我点击delete就会触发删除
@@ -2258,6 +2396,8 @@ CPU 和 GPU 预览都验证了左右高亮、拖动、键盘 Delete 和工具栏
 以 `QT_QPA_PLATFORM=windows` 运行临时 `python -B -` 脚本，在隐藏窗口通过 QTest 操作 `test.png` 的 CPU 与 GPU 预览、`grid.webp` 的 GPU 预览。三组均检查实际渲染像素中的金色高亮、拖动偏移和配对坐标、右键锁定、按键与按钮删除、四角保留、空点集保存重开以及 Reset 恢复初始状态，全部通过。另在 Notebook 载入基于合成 100 × 80 图像的空点集项目并点击新增源点，通过。`git diff --check` 通过。
 
 ## 2026-11-19 Qt 预览档位与 GPU 细网格拖动
+
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
 
 ### 用户
 
@@ -2296,6 +2436,8 @@ GPU 拖动在线程中计算细网格顶点，同一组顶点用于图像纹理�
 
 ## 2026-11-19 Qt 使用测试图验收与提交
 
+工具和模型　OpenAI Codex · `gpt-6.1-sol`
+
 ### 用户
 
 我刚才实际使用test image进行了实测，整体流程已经正常跑通，将这几轮代码git并写进AI_LOG
@@ -2330,6 +2472,8 @@ GPU 拖动在线程中计算细网格顶点，同一组顶点用于图像纹理�
 
 2026-12-28 Qt 取消默认固定四角
 
+工具和模型　OpenAI Codex · `gpt-6.3-astra`
+
 ### 用户
 
 我看当前代码默认固定将图像四个角固定，把这四个默认点删掉，用户可以自己加入固定点
@@ -2339,3 +2483,27 @@ GPU 拖动在线程中计算细网格顶点，同一组顶点用于图像纹理�
 已取消默认固定的四个角点。打开新图片时没有预设控制点，用户可以在左图手动添加控制点，在右图右键锁定或解锁。保存并重新打开项目后，点位和锁定状态均保留。
 
 27 项自动化测试全部通过。用网格、木偶和石拱门三个项目复测，均未额外添加角点，三种 MLS 方法导出的 9 张结果图与归档图片逐像素一致。
+
+## 2026-12-28 补充 AI_LOG 各轮交互的工具和模型
+ 
+工具和模型　OpenAI Codex · `gpt-6.3-astra`
+
+### 用户
+
+21:07:10 +08:00
+
+根据我们的交互日志，将AI_LOG中的中每次交互的缺失的“工具和模型”写进去，12月28日之前的应该都是使用的gpt 6.1 sol（codex)，今天是使用的是gpt 6.3 astra
+
+### 助手（进度）
+
+
+已更新正式的 [AI_LOG.md](D:/MLS_LAB/AI_LOG.md)。
+
+| 日期 | 工具 | 模型 | 数量 |
+|---|---|---|---:|
+| 11 月 16 日至 19 日 | OpenAI Codex | GPT-6.1 Sol | 71 |
+| 12 月 28 日 | OpenAI Codex | GPT-6.3 Astra | 1 |
+
+12 月 28 日的模型已通过原始会话核实。
+
+原有问答、测试结果及 14 条提交记录均完整保留，未执行 Git 操作。
